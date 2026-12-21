@@ -1,0 +1,1177 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum AccountStatus {
+  ACTIVE
+  PENDING_VERIFICATION
+  SUSPENDED
+  DISABLED
+}
+
+enum MachineState {
+  AVAILABLE
+  TEMPORARILY_RESERVED
+  BOOKED
+  STARTING
+  RUNNING
+  PAUSED
+  COMPLETING
+  OUT_OF_SERVICE
+  MAINTENANCE_REQUIRED
+  OFFLINE
+  UNKNOWN
+}
+
+enum BookingStatus {
+  HELD
+  CONFIRMED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+  EXPIRED
+  NO_SHOW
+  FAILED
+  RESCHEDULED
+}
+
+enum HoldStatus {
+  ACTIVE
+  CONVERTED
+  EXPIRED
+  RELEASED
+}
+
+enum WaitlistStatus {
+  WAITING
+  OFFERED
+  CLAIMED
+  EXPIRED
+  CANCELLED
+}
+
+enum SessionStatus {
+  PENDING_START
+  STARTING
+  RUNNING
+  PAUSED
+  COMPLETING
+  COMPLETED
+  ABORTED
+  UNCERTAIN
+  FAULTED
+}
+
+enum PaymentGateway {
+  BKASH
+  NAGAD
+  SANDBOX
+  WALLET
+}
+
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  COMPLETED
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum WalletTxType {
+  TOP_UP
+  BOOKING_DEBIT
+  REFUND_CREDIT
+  COMPENSATING_ADJUSTMENT
+  PROMO_CREDIT
+}
+
+enum FinancialAccountType {
+  ASSET
+  LIABILITY
+  REVENUE
+  EXPENSE
+}
+
+enum LedgerDirection {
+  DEBIT
+  CREDIT
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  PROCESSED
+  REJECTED
+  FAILED
+}
+
+enum CommandType {
+  START
+  STOP
+  PAUSE
+  RESUME
+  STATUS_REQUEST
+  RESET
+  EMERGENCY_STOP
+}
+
+enum CommandStatus {
+  QUEUED
+  PUBLISHED
+  ACKNOWLEDGED
+  EXECUTED
+  REJECTED
+  UNCERTAIN
+  EXPIRED
+  FAILED
+}
+
+enum AckStatus {
+  ACCEPTED
+  REJECTED
+  EXECUTED
+  FAILED
+  EXPIRED
+}
+
+enum NotificationChannel {
+  IN_APP
+  SMS
+  EMAIL
+  PUSH
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  READ
+  FAILED
+}
+
+enum MaintenancePriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum MaintenanceType {
+  PREVENTIVE
+  CORRECTIVE
+  FAULT
+  SAFETY_INSPECTION
+}
+
+enum MaintenanceStatus {
+  OPEN
+  ASSIGNED
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum InventoryCategory {
+  DETERGENT
+  CONSUMABLE
+  SPARE_PART
+  ELECTRICAL
+}
+
+enum InventoryMovementType {
+  PURCHASE_IN
+  USAGE_OUT
+  ADJUSTMENT
+  RETURN
+}
+
+enum ExpenseCategory {
+  ELECTRICITY
+  WATER
+  RENT
+  MAINTENANCE
+  STAFF
+  SUPPLIES
+  GATEWAY_FEE
+  OTHER
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+  DEAD_LETTER
+}
+
+enum SyncStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+// ============================================================================
+// IDENTITY, AUTHENTICATION & RBAC
+// ============================================================================
+
+model User {
+  id              String        @id @default(cuid())
+  fullName        String
+  phone           String        @unique
+  email           String?       @unique
+  passwordHash    String
+  status          AccountStatus @default(ACTIVE)
+  phoneVerified   Boolean       @default(false)
+  emailVerified   Boolean       @default(false)
+  preferredLang   String        @default("en")
+  lastLoginAt     DateTime?
+  lastActiveAt    DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  customerProfile         CustomerProfile?
+  staffProfile            StaffProfile?
+  roles                   UserRole[]
+  sessions                UserSession[]
+  verificationTokens      VerificationToken[]
+  wallet                  Wallet?
+  loyaltyAccount          LoyaltyAccount?
+  bookings                Booking[]
+  bookingHolds            BookingHold[]
+  waitlistEntries         WaitingListEntry[]
+  washingSessions         WashingSession[]
+  payments                Payment[]
+  refundsRequested        Refund[]               @relation("RefundCustomer")
+  refundsApproved         Refund[]               @relation("RefundApprover")
+  notifications           Notification[]
+  notificationPreferences NotificationPreference[]
+  assignedMaintenance     MaintenanceTicket[]    @relation("AssignedTechnician")
+  reportedMaintenance     MaintenanceTicket[]    @relation("ReportedByUser")
+  maintenanceRecords      MaintenanceRecord[]
+  auditLogs               AuditLog[]
+  deviceCommands          DeviceCommand[]        @relation("CommandIssuer")
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model CustomerProfile {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  customerCode String   @unique
+  location     String?
+  totalWashes  Int      @default(0)
+  totalSpent   Decimal  @default(0) @db.Decimal(12, 2)
+  notes        String?
+  isDemo       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model StaffProfile {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  branchId   String?
+  employeeId String   @unique
+  title      String
+  department String?
+  isActive   Boolean  @default(true)
+  hiredAt    DateTime @default(now())
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@index([branchId])
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  label       String
+  description String?
+  isSystem    Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  permissions RolePermission[]
+  users       UserRole[]
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  code        String           @unique
+  description String?
+  module      String
+  createdAt   DateTime         @default(now())
+
+  roles RolePermission[]
+}
+
+model RolePermission {
+  id           String     @id @default(cuid())
+  roleId       String
+  permissionId String
+  createdAt    DateTime   @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+}
+
+model UserRole {
+  id         String   @id @default(cuid())
+  userId     String
+  roleId     String
+  branchId   String?
+  assignedAt DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, roleId, branchId])
+  @@index([userId])
+}
+
+model UserSession {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model VerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  purpose   String    // PHONE_OTP | EMAIL_VERIFY | PASSWORD_RESET
+  tokenHash String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+}
+
+// ============================================================================
+// BRANCHES, MACHINES, CYCLES & IOT DEVICES
+// ============================================================================
+
+model Branch {
+  id         String   @id @default(cuid())
+  code       String   @unique
+  name       String
+  nameBn     String?
+  address    String
+  city       String   @default("Dhaka")
+  phone      String?
+  timezone   String   @default("Asia/Dhaka")
+  currency   String   @default("BDT")
+  openHour   Int      @default(7)
+  closeHour  Int      @default(23)
+  isActive   Boolean  @default(true)
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  machines           Machine[]
+  cycles             MachineCycle[]
+  staff              StaffProfile[]
+  userRoles          UserRole[]
+  bookings           Booking[]
+  bookingHolds       BookingHold[]
+  waitlistEntries    WaitingListEntry[]
+  maintenanceTickets MaintenanceTicket[]
+  inventoryItems     InventoryItem[]
+  purchases          Purchase[]
+  expenses           BusinessExpense[]
+  settings           SystemSetting[]
+}
+
+model Machine {
+  id                 String       @id @default(cuid())
+  branchId           String
+  machineCode        String       @unique
+  name               String
+  nameBn             String?
+  modelName          String?
+  capacityKg         Decimal      @default(8.0) @db.Decimal(5, 2)
+  operationalState   MachineState @default(OFFLINE)
+  isEnabled          Boolean      @default(true)
+  qrSlug             String       @unique
+  totalRunCount      Int          @default(0)
+  totalRunMinutes    Int          @default(0)
+  lastMaintenanceAt  DateTime?
+  nextMaintenanceDue DateTime?
+  notes              String?
+  isDemo             Boolean      @default(false)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  branch              Branch                 @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  device              MachineDevice?
+  cycleCompatibilities CycleMachineCompatibility[]
+  statusHistory       MachineStatusHistory[]
+  bookings            Booking[]
+  bookingHolds        BookingHold[]
+  waitlistEntries     WaitingListEntry[]
+  washingSessions     WashingSession[]
+  commands            DeviceCommand[]
+  maintenanceTickets  MaintenanceTicket[]
+  maintenanceRecords  MaintenanceRecord[]
+
+  @@index([branchId, operationalState])
+  @@index([isEnabled])
+}
+
+model MachineDevice {
+  id                  String    @id @default(cuid())
+  machineId           String    @unique
+  deviceId            String    @unique
+  mqttUsername        String    @unique
+  mqttPasswordHash    String
+  firmwareVersion     String    @default("1.0.0")
+  isOnline            Boolean   @default(false)
+  isSimulated         Boolean   @default(true)
+  lastHeartbeatAt     DateTime?
+  lastCommandId       String?
+  reportedState       String    @default("UNKNOWN")
+  relayActive         Boolean   @default(false)
+  doorClosed          Boolean   @default(true)
+  eStopTriggered      Boolean   @default(false)
+  faultCode           String?
+  ipAddress           String?
+  rssi                Int?
+  credentialVersion   Int       @default(1)
+  provisionedAt       DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  machine    Machine           @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  heartbeats DeviceHeartbeat[]
+  telemetry  DeviceTelemetry[]
+
+  @@index([isOnline, lastHeartbeatAt])
+}
+
+model MachineCycle {
+  id              String   @id @default(cuid())
+  branchId        String
+  code            String
+  name            String
+  nameBn          String?
+  description     String?
+  descriptionBn   String?
+  durationMinutes Int
+  priceBdt        Decimal  @db.Decimal(10, 2)
+  isActive        Boolean  @default(true)
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  branch          Branch                      @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  compatibilities CycleMachineCompatibility[]
+  bookings        Booking[]
+  bookingHolds    BookingHold[]
+  waitlistEntries WaitingListEntry[]
+
+  @@unique([branchId, code])
+  @@index([branchId, isActive])
+}
+
+model CycleMachineCompatibility {
+  id        String       @id @default(cuid())
+  cycleId   String
+  machineId String
+  createdAt DateTime     @default(now())
+
+  cycle   MachineCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  machine Machine      @relation(fields: [machineId], references: [id], onDelete: Cascade)
+
+  @@unique([cycleId, machineId])
+}
+
+model MachineStatusHistory {
+  id            String       @id @default(cuid())
+  machineId     String
+  previousState MachineState?
+  newState      MachineState
+  source        String       // HEARTBEAT | COMMAND_ACK | BOOKING | ADMIN_OVERRIDE | WATCHDOG | FAULT
+  reason        String?
+  actorUserId   String?
+  createdAt     DateTime     @default(now())
+
+  machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+
+  @@index([machineId, createdAt])
+}
+
+model DeviceHeartbeat {
+  id              String   @id @default(cuid())
+  deviceId        String
+  firmwareVersion String
+  reportedState   String
+  relayActive     Boolean
+  doorClosed      Boolean  @default(true)
+  eStopTriggered  Boolean  @default(false)
+  faultCode       String?
+  rssi            Int?
+  uptimeSec       Int?
+  freeHeap        Int?
+  ipAddress       String?
+  receivedAt      DateTime @default(now())
+
+  device MachineDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, receivedAt])
+}
+
+model DeviceCommand {
+  id                String        @id @default(cuid())
+  commandId         String        @unique
+  machineId         String
+  bookingId         String?
+  sessionId         String?
+  issuedByUserId    String?
+  command           CommandType
+  payloadJson       Json
+  nonce             String        @unique
+  status            CommandStatus @default(QUEUED)
+  expiresAt         DateTime
+  publishedAt       DateTime?
+  ackDeadlineAt     DateTime?
+  acknowledgedAt    DateTime?
+  reconciledAt      DateTime?
+  failureReason     String?
+  isManualOverride  Boolean       @default(false)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  machine          Machine                      @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  booking          Booking?                     @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  session          WashingSession?              @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  issuedBy         User?                        @relation("CommandIssuer", fields: [issuedByUserId], references: [id], onDelete: SetNull)
+  acknowledgements DeviceCommandAcknowledgement[]
+
+  @@index([machineId, createdAt])
+  @@index([status, ackDeadlineAt])
+}
+
+model DeviceCommandAcknowledgement {
+  id            String    @id @default(cuid())
+  commandId     String
+  status        AckStatus
+  relayActive   Boolean?
+  reportedState String?
+  reason        String?
+  rawPayload    Json?
+  receivedAt    DateTime  @default(now())
+
+  command DeviceCommand @relation(fields: [commandId], references: [id], onDelete: Cascade)
+
+  @@index([commandId, receivedAt])
+}
+
+model DeviceTelemetry {
+  id                String   @id @default(cuid())
+  deviceId          String
+  currentAmps       Decimal? @db.Decimal(8, 3)
+  voltageVolts      Decimal? @db.Decimal(8, 2)
+  waterLeakDetected Boolean  @default(false)
+  temperatureC      Decimal? @db.Decimal(6, 2)
+  doorLocked        Boolean?
+  vibrationRms      Decimal? @db.Decimal(8, 3)
+  recordedAt        DateTime @default(now())
+
+  device MachineDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, recordedAt])
+}
+
+// ============================================================================
+// BOOKINGS, HOLDS, WAITING LIST & SESSIONS
+// ============================================================================
+
+model BookingHold {
+  id               String     @id @default(cuid())
+  userId           String
+  branchId         String
+  machineId        String
+  cycleId          String
+  slotStart        DateTime
+  slotEnd          DateTime
+  quotedAmountBdt  Decimal    @db.Decimal(10, 2)
+  discountBdt      Decimal    @default(0) @db.Decimal(10, 2)
+  promoCode        String?
+  status           HoldStatus @default(ACTIVE)
+  expiresAt        DateTime
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch  Branch       @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  machine Machine      @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  cycle   MachineCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  booking Booking?
+
+  @@index([machineId, slotStart, slotEnd, status])
+  @@index([expiresAt, status])
+  @@index([userId, status])
+}
+
+model Booking {
+  id                 String        @id @default(cuid())
+  bookingNumber      String        @unique
+  userId             String
+  branchId           String
+  machineId          String
+  cycleId            String
+  holdId             String?       @unique
+  slotStart          DateTime
+  slotEnd            DateTime
+  baseAmountBdt      Decimal       @db.Decimal(10, 2)
+  discountBdt        Decimal       @default(0) @db.Decimal(10, 2)
+  finalAmountBdt     Decimal       @db.Decimal(10, 2)
+  paidAmountBdt      Decimal       @default(0) @db.Decimal(10, 2)
+  promoCode          String?
+  status             BookingStatus @default(CONFIRMED)
+  cancellationReason String?
+  cancelledAt        DateTime?
+  confirmedAt        DateTime?
+  completedAt        DateTime?
+  rescheduledFromId  String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  user               User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch             Branch                 @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  machine            Machine                @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  cycle              MachineCycle           @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  hold               BookingHold?           @relation(fields: [holdId], references: [id], onDelete: SetNull)
+  statusHistory      BookingStatusHistory[]
+  washingSession     WashingSession?
+  deviceCommands     DeviceCommand[]
+  walletTransactions WalletTransaction[]
+  refunds            Refund[]
+
+  @@index([machineId, slotStart, slotEnd, status])
+  @@index([userId, status, createdAt])
+  @@index([branchId, slotStart])
+}
+
+model BookingStatusHistory {
+  id             String         @id @default(cuid())
+  bookingId      String
+  previousStatus BookingStatus?
+  newStatus      BookingStatus
+  reason         String?
+  actorUserId    String?
+  createdAt      DateTime       @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+}
+
+model WaitingListEntry {
+  id             String         @id @default(cuid())
+  userId         String
+  branchId       String
+  machineId      String?
+  cycleId        String
+  preferredDate  String         // YYYY-MM-DD in Asia/Dhaka
+  preferredStart DateTime
+  status         WaitlistStatus @default(WAITING)
+  offeredSlotEnd DateTime?
+  offerExpiresAt DateTime?
+  claimedAt      DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch  Branch       @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  machine Machine?     @relation(fields: [machineId], references: [id], onDelete: SetNull)
+  cycle   MachineCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+
+  @@index([branchId, preferredDate, status])
+  @@index([offerExpiresAt, status])
+}
+
+model WashingSession {
+  id                    String        @id @default(cuid())
+  bookingId             String        @unique
+  userId                String
+  machineId             String
+  status                SessionStatus @default(PENDING_START)
+  authorizedAt          DateTime      @default(now())
+  startedAt             DateTime?
+  expectedEndAt         DateTime?
+  completedAt           DateTime?
+  durationSeconds       Int
+  isTimerBasedEstimate  Boolean       @default(true)
+  faultReason           String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  booking  Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  machine  Machine         @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  commands DeviceCommand[]
+
+  @@index([machineId, status])
+  @@index([status, expectedEndAt])
+}
+
+// ============================================================================
+// WALLET, PAYMENTS & IMMUTABLE DOUBLE-ENTRY LEDGER
+// ============================================================================
+
+model Wallet {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  balanceBdt Decimal  @default(0) @db.Decimal(12, 2)
+  currency   String   @default("BDT")
+  isFrozen   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions WalletTransaction[]
+}
+
+model WalletTransaction {
+  id                 String       @id @default(cuid())
+  walletId           String
+  type               WalletTxType
+  amountBdt          Decimal      @db.Decimal(12, 2)
+  balanceBeforeBdt   Decimal      @db.Decimal(12, 2)
+  balanceAfterBdt    Decimal      @db.Decimal(12, 2)
+  reference          String       @unique
+  description        String
+  bookingId          String?
+  paymentId          String?
+  refundId           String?
+  isSandbox          Boolean      @default(false)
+  createdAt          DateTime     @default(now())
+
+  wallet  Wallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  booking Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  refund  Refund?  @relation(fields: [refundId], references: [id], onDelete: SetNull)
+
+  @@index([walletId, createdAt])
+  @@index([bookingId])
+}
+
+model FinancialAccount {
+  id          String               @id @default(cuid())
+  code        String               @unique
+  name        String
+  type        FinancialAccountType
+  description String?
+  createdAt   DateTime             @default(now())
+
+  entries LedgerEntry[]
+}
+
+model LedgerEntry {
+  id               String          @id @default(cuid())
+  entryGroupId     String
+  accountId        String
+  direction        LedgerDirection
+  amountBdt        Decimal         @db.Decimal(12, 2)
+  currency         String          @default("BDT")
+  referenceType    String          // PAYMENT | BOOKING | REFUND | EXPENSE | ADJUSTMENT
+  referenceId      String
+  gateway          PaymentGateway?
+  gatewayRef       String?
+  customerId       String?
+  bookingId        String?
+  description      String
+  isSandbox        Boolean         @default(false)
+  compensatingOfId String?
+  createdAt        DateTime        @default(now())
+
+  account FinancialAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([entryGroupId])
+  @@index([accountId, createdAt])
+  @@index([referenceType, referenceId])
+}
+
+model Payment {
+  id                  String         @id @default(cuid())
+  merchantInvoiceNo   String         @unique
+  userId              String
+  gateway             PaymentGateway
+  purpose             String         // WALLET_TOPUP | BOOKING_DIRECT
+  amountBdt           Decimal        @db.Decimal(12, 2)
+  gatewayFeeBdt       Decimal        @default(0) @db.Decimal(10, 2)
+  currency            String         @default("BDT")
+  status              PaymentStatus  @default(INITIATED)
+  gatewayPaymentId    String?        @unique
+  gatewayTrxId        String?        @unique
+  isSandbox           Boolean        @default(true)
+  verifiedServerSide  Boolean        @default(false)
+  metadata            Json?
+  completedAt         DateTime?
+  failedAt            DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  attempts           PaymentAttempt[]
+  walletTransactions WalletTransaction[]
+  refunds            Refund[]
+
+  @@index([userId, createdAt])
+  @@index([status, gateway])
+}
+
+model PaymentAttempt {
+  id              String   @id @default(cuid())
+  paymentId       String
+  eventType       String   // INITIATE | CALLBACK | EXECUTE | QUERY | VERIFY | DUPLICATE_CALLBACK
+  idempotencyKey  String?  @unique
+  httpStatus      Int?
+  requestPayload  Json?
+  responsePayload Json?
+  isSuccess       Boolean  @default(false)
+  errorMessage    String?
+  createdAt       DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId, createdAt])
+}
+
+model Refund {
+  id                String       @id @default(cuid())
+  refundReference   String       @unique
+  userId            String
+  bookingId         String?
+  paymentId         String?
+  amountBdt         Decimal      @db.Decimal(12, 2)
+  reason            String
+  status            RefundStatus @default(PENDING)
+  approvedByUserId  String?
+  processedAt       DateTime?
+  gatewayRefundRef  String?
+  isSandbox         Boolean      @default(false)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  customer           User                @relation("RefundCustomer", fields: [userId], references: [id], onDelete: Cascade)
+  approvedBy         User?               @relation("RefundApprover", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  booking            Booking?            @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  payment            Payment?            @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  walletTransactions WalletTransaction[]
+
+  @@index([userId, status])
+  @@index([bookingId])
+}
+
+// ============================================================================
+// NOTIFICATIONS, PROMOTIONS & LOYALTY
+// ============================================================================
+
+model Notification {
+  id        String              @id @default(cuid())
+  userId    String?
+  audience  String              @default("USER") // USER | ADMIN
+  channel   NotificationChannel @default(IN_APP)
+  type      String
+  title     String
+  titleBn   String?
+  body      String
+  bodyBn    String?
+  status    NotificationStatus  @default(PENDING)
+  metadata  Json?
+  readAt    DateTime?
+  sentAt    DateTime?
+  createdAt DateTime            @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, createdAt])
+  @@index([audience, createdAt])
+}
+
+model NotificationPreference {
+  id        String              @id @default(cuid())
+  userId    String
+  channel   NotificationChannel
+  enabled   Boolean             @default(true)
+  updatedAt DateTime            @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channel])
+}
+
+model Promotion {
+  id              String   @id @default(cuid())
+  name            String
+  description     String?
+  discountPercent Decimal? @db.Decimal(5, 2)
+  discountFlatBdt Decimal? @db.Decimal(10, 2)
+  maxDiscountBdt  Decimal? @db.Decimal(10, 2)
+  startsAt        DateTime
+  endsAt          DateTime
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  coupons Coupon[]
+}
+
+model Coupon {
+  id          String   @id @default(cuid())
+  promotionId String
+  code        String   @unique
+  usageLimit  Int?
+  usedCount   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+}
+
+model LoyaltyAccount {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  points      Int      @default(0)
+  lifetimePts Int      @default(0)
+  tier        String   @default("BRONZE")
+  updatedAt   DateTime @updatedAt
+
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions LoyaltyTransaction[]
+}
+
+model LoyaltyTransaction {
+  id               String   @id @default(cuid())
+  loyaltyAccountId String
+  pointsDelta      Int
+  reason           String
+  bookingId        String?
+  createdAt        DateTime @default(now())
+
+  account LoyaltyAccount @relation(fields: [loyaltyAccountId], references: [id], onDelete: Cascade)
+
+  @@index([loyaltyAccountId, createdAt])
+}
+
+// ============================================================================
+// MAINTENANCE, INVENTORY, SUPPLIERS & EXPENSES
+// ============================================================================
+
+model MaintenanceTicket {
+  id              String              @id @default(cuid())
+  branchId        String
+  machineId       String
+  reportedById    String?
+  assignedStaffId String?
+  title           String
+  description     String
+  priority        MaintenancePriority @default(MEDIUM)
+  type            MaintenanceType     @default(PREVENTIVE)
+  status          MaintenanceStatus   @default(OPEN)
+  scheduledFor    DateTime?
+  resolvedAt      DateTime?
+  downtimeMinutes Int                 @default(0)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  branch        Branch              @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  machine       Machine             @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  reportedBy    User?               @relation("ReportedByUser", fields: [reportedById], references: [id], onDelete: SetNull)
+  assignedStaff User?               @relation("AssignedTechnician", fields: [assignedStaffId], references: [id], onDelete: SetNull)
+  records       MaintenanceRecord[]
+
+  @@index([machineId, status])
+  @@index([branchId, status])
+}
+
+model MaintenanceRecord {
+  id               String   @id @default(cuid())
+  ticketId         String?
+  machineId        String
+  technicianUserId String?
+  summary          String
+  partsUsed        String?
+  costBdt          Decimal  @default(0) @db.Decimal(10, 2)
+  safetyChecked    Boolean  @default(false)
+  performedAt      DateTime @default(now())
+
+  ticket     MaintenanceTicket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  machine    Machine            @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  technician User?              @relation(fields: [technicianUserId], references: [id], onDelete: SetNull)
+
+  @@index([machineId, performedAt])
+}
+
+model Supplier {
+  id        String     @id @default(cuid())
+  name      String
+  phone     String?
+  email     String?
+  address   String?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  purchases Purchase[]
+}
+
+model InventoryItem {
+  id           String            @id @default(cuid())
+  branchId     String
+  sku          String            @unique
+  name         String
+  category     InventoryCategory
+  unit         String
+  quantity     Decimal           @default(0) @db.Decimal(10, 2)
+  reorderLevel Decimal           @default(5) @db.Decimal(10, 2)
+  unitCostBdt  Decimal           @default(0) @db.Decimal(10, 2)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  branch    Branch              @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  movements InventoryMovement[]
+
+  @@index([branchId, category])
+}
+
+model InventoryMovement {
+  id        String                @id @default(cuid())
+  itemId    String
+  type      InventoryMovementType
+  deltaQty  Decimal               @db.Decimal(10, 2)
+  notes     String?
+  actorId   String?
+  createdAt DateTime              @default(now())
+
+  item InventoryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId, createdAt])
+}
+
+model Purchase {
+  id          String   @id @default(cuid())
+  branchId    String
+  supplierId  String?
+  invoiceNo   String   @unique
+  totalBdt    Decimal  @db.Decimal(12, 2)
+  notes       String?
+  purchasedAt DateTime @default(now())
+
+  branch   Branch    @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  supplier Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+}
+
+model BusinessExpense {
+  id         String          @id @default(cuid())
+  branchId   String
+  category   ExpenseCategory
+  title      String
+  amountBdt  Decimal         @db.Decimal(12, 2)
+  incurredAt DateTime        @default(now())
+  notes      String?
+  createdBy  String?
+  createdAt  DateTime        @default(now())
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([branchId, incurredAt])
+}
+
+// ============================================================================
+// AUDIT LOGGING, TRANSACTIONAL OUTBOX, SHEETS SYNC & SETTINGS
+// ============================================================================
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String?
+  action      String
+  entityType  String
+  entityId    String?
+  ipAddress   String?
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt])
+}
+
+model OutboxEvent {
+  id            String       @id @default(cuid())
+  eventType     String
+  aggregateType String
+  aggregateId   String
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  nextRetryAt   DateTime     @default(now())
+  lastError     String?
+  processedAt   DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([status, nextRetryAt])
+  @@index([aggregateType, aggregateId])
+}
+
+model GoogleSheetsSyncLog {
+  id           String     @id @default(cuid())
+  tabName      String
+  rowKey       String
+  operation    String     // UPSERT | APPEND | FULL_RESYNC
+  status       SyncStatus @default(PENDING)
+  attempts     Int        @default(0)
+  errorMessage String?
+  syncedAt     DateTime?
+  createdAt    DateTime   @default(now())
+
+  @@index([tabName, status])
+  @@index([createdAt])
+}
+
+model SystemSetting {
+  id        String   @id @default(cuid())
+  branchId  String?
+  key       String
+  valueJson Json
+  updatedAt DateTime @updatedAt
+
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, key])
+  @@index([key])
+}

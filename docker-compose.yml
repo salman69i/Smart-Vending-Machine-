@@ -1,0 +1,94 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: washflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-washflow_change_me}
+      POSTGRES_DB: washflow_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U washflow -d washflow_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+      - "8883:8883"
+    volumes:
+      - ./infrastructure/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./infrastructure/mqtt/acl.conf:/mosquitto/config/acl.conf:ro
+      - ./infrastructure/mqtt/certs:/mosquitto/certs:ro
+      - mosquittodata:/mosquitto/data
+      - mosquittologs:/mosquitto/log
+
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://washflow:${POSTGRES_PASSWORD:-washflow_change_me}@postgres:5432/washflow_db?schema=public
+      REDIS_MODE: redis
+      REDIS_URL: redis://redis:6379
+      MQTT_BROKER_MODE: external
+      MQTT_URL: mqtt://mosquitto:1883
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      JWT_SECRET: ${JWT_SECRET:-change_this_in_production_min_64_chars}
+      INTERNAL_WORKER_SECRET: ${INTERNAL_WORKER_SECRET:-change_this_worker_secret}
+    ports:
+      - "3000:3000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://washflow:${POSTGRES_PASSWORD:-washflow_change_me}@postgres:5432/washflow_db?schema=public
+      REDIS_MODE: redis
+      REDIS_URL: redis://redis:6379
+      MQTT_BROKER_MODE: external
+      MQTT_URL: mqtt://mosquitto:1883
+      APP_URL: http://web:3000
+      INTERNAL_WORKER_SECRET: ${INTERNAL_WORKER_SECRET:-change_this_worker_secret}
+
+volumes:
+  pgdata:
+  redisdata:
+  mosquittodata:
+  mosquittologs:

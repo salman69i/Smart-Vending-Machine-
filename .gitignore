@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+dist-server/
+.next/
+out/
+build/
+
+# Environment & local state
+.env
+.env.local
+.env.*.local
+.local-pgdata/
+*.log
+
+# Certificates & generated secrets
+infrastructure/mqtt/certs/*.key
+infrastructure/mqtt/certs/*.crt
+infrastructure/mqtt/certs/*.pem
+infrastructure/mqtt/certs/*.srl
+firmware/esp32/include/secrets.h
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+coverage/

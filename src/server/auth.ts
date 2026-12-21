@@ -1,0 +1,246 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { SignJWT, jwtVerify } from 'jose';
+import { cookies } from 'next/headers';
+import { prisma } from '@/db';
+import { normalizeBdPhone, ROLES, type PermissionCode, type RoleName } from '@/lib/shared';
+
+const SESSION_COOKIE = process.env.SESSION_COOKIE_NAME || 'washflow_session';
+const SESSION_TTL_HOURS = Number(process.env.SESSION_TTL_HOURS || 168);
+
+function getJwtSecret(): Uint8Array {
+  const secret = process.env.JWT_SECRET || 'washflow-dev-jwt-secret-key-not-for-production-use-only-64-chars-min';
+  return new TextEncoder().encode(secret);
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, 12);
+}
+
+export async function verifyPassword(password: string, hash: string): Promise<boolean> {
+  return bcrypt.compare(password, hash);
+}
+
+export function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export interface SessionClaims {
+  sub: string;
+  sid: string;
+  roles: string[];
+  permissions: string[];
+}
+
+export async function createAuthSession(
+  userId: string,
+  meta?: { userAgent?: string | null; ipAddress?: string | null }
+): Promise<{ jwt: string; expiresAt: Date }> {
+  const userRoles = await prisma.userRole.findMany({
+    where: { userId },
+    include: {
+      role: {
+        include: {
+          permissions: { include: { permission: true } },
+        },
+      },
+    },
+  });
+
+  const roles = Array.from(new Set(userRoles.map((ur) => ur.role.name)));
+  const permissions = Array.from(
+    new Set(userRoles.flatMap((ur) => ur.role.permissions.map((rp) => rp.permission.code)))
+  );
+
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + SESSION_TTL_HOURS * 3600 * 1000);
+
+  const session = await prisma.userSession.create({
+    data: {
+      userId,
+      tokenHash: hashToken(rawToken),
+      userAgent: meta?.userAgent ?? null,
+      ipAddress: meta?.ipAddress ?? null,
+      expiresAt,
+    },
+  });
+
+  await prisma.user.update({
+    where: { id: userId },
+    data: { lastLoginAt: new Date(), lastActiveAt: new Date() },
+  });
+
+  const jwt = await new SignJWT({
+    sid: session.id,
+    roles,
+    permissions,
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setSubject(userId)
+    .setIssuedAt()
+    .setExpirationTime(expiresAt)
+    .sign(getJwtSecret());
+
+  return { jwt, expiresAt };
+}
+
+export async function verifySessionJwt(token: string): Promise<SessionClaims | null> {
+  try {
+    const { payload } = await jwtVerify(token, getJwtSecret());
+    if (!payload.sub || !payload.sid) return null;
+    const session = await prisma.userSession.findUnique({
+      where: { id: String(payload.sid) },
+      include: { user: true },
+    });
+    if (!session || session.revokedAt || session.expiresAt < new Date()) {
+      return null;
+    }
+    if (session.user.status === 'DISABLED' || session.user.status === 'SUSPENDED') {
+      return null;
+    }
+    return {
+      sub: String(payload.sub),
+      sid: String(payload.sid),
+      roles: Array.isArray(payload.roles) ? (payload.roles as string[]) : [],
+      permissions: Array.isArray(payload.permissions) ? (payload.permissions as string[]) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getSessionFromRequest(req?: Request): Promise<SessionClaims | null> {
+  let token: string | undefined;
+  if (req) {
+    const authHeader = req.headers.get('authorization');
+    if (authHeader?.startsWith('Bearer ')) {
+      token = authHeader.slice(7).trim();
+    }
+    if (!token) {
+      const cookieHeader = req.headers.get('cookie') || '';
+      const match = cookieHeader
+        .split(';')
+        .map((c) => c.trim())
+        .find((c) => c.startsWith(`${SESSION_COOKIE}=`));
+      if (match) {
+        token = decodeURIComponent(match.split('=').slice(1).join('='));
+      }
+    }
+  } else {
+    const cookieStore = await cookies();
+    token = cookieStore.get(SESSION_COOKIE)?.value;
+  }
+
+  if (!token) return null;
+  return verifySessionJwt(token);
+}
+
+export async function requireAuth(req?: Request): Promise<SessionClaims> {
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    throw Object.assign(new Error('Authentication required'), { status: 401, code: 'UNAUTHORIZED' });
+  }
+  return session;
+}
+
+export function hasPermission(claims: SessionClaims, permission: PermissionCode): boolean {
+  if (claims.roles.includes(ROLES.SUPER_ADMIN)) return true;
+  return claims.permissions.includes(permission);
+}
+
+export function hasStaffRole(claims: SessionClaims): boolean {
+  const staffSet = new Set<string>([
+    ROLES.SUPER_ADMIN,
+    ROLES.BRANCH_ADMIN,
+    ROLES.MANAGER,
+    ROLES.OPERATOR,
+    ROLES.MAINTENANCE_TECH,
+    ROLES.ACCOUNTANT,
+    ROLES.SUPPORT,
+  ]);
+  return claims.roles.some((r) => staffSet.has(r));
+}
+
+export async function requirePermission(
+  permission: PermissionCode,
+  req?: Request
+): Promise<SessionClaims> {
+  const session = await requireAuth(req);
+  if (!hasPermission(session, permission)) {
+    throw Object.assign(new Error(`Missing required permission: ${permission}`), {
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+  }
+  return session;
+}
+
+export async function revokeSessionById(sessionId: string) {
+  await prisma.userSession.updateMany({
+    where: { id: sessionId, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+}
+
+export function resolveUserLookup(identifier: string) {
+  const trimmed = identifier.trim();
+  const normalizedPhone = normalizeBdPhone(trimmed);
+  if (normalizedPhone) {
+    return { phone: normalizedPhone };
+  }
+  return { email: trimmed.toLowerCase() };
+}
+
+export async function createPhoneOtpToken(userId: string): Promise<{ code: string; sandboxMode: boolean }> {
+  const sandboxMode = (process.env.PHONE_VERIFICATION_MODE || 'sandbox') === 'sandbox';
+  const code = sandboxMode
+    ? '123456'
+    : String(crypto.randomInt(100000, 999999));
+
+  await prisma.verificationToken.create({
+    data: {
+      userId,
+      purpose: 'PHONE_OTP',
+      tokenHash: hashToken(code),
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    },
+  });
+
+  return { code, sandboxMode };
+}
+
+// Lightweight sliding-window rate limiter (per IP/key)
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export function checkRateLimit(key: string, maxRequests = 30, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const bucket = rateLimitBuckets.get(key);
+  if (!bucket || bucket.resetAt < now) {
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (bucket.count >= maxRequests) {
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
+
+export function getCookieConfig(expiresAt: Date) {
+  const appUrl = (process.env.APP_URL || '').trim().toLowerCase();
+  const secure =
+    process.env.COOKIE_SECURE === 'true' ||
+    (process.env.NODE_ENV === 'production' && appUrl.startsWith('https://'));
+  return {
+    name: SESSION_COOKIE,
+    options: {
+      httpOnly: true,
+      sameSite: 'lax' as const,
+      secure,
+      path: '/',
+      expires: expiresAt,
+    },
+  };
+}
+
+export type { RoleName };

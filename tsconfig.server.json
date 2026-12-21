@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "forceConsistentCasingInFileNames": true,
+    "outDir": "./dist-server",
+    "rootDir": ".",
+    "noEmit": false,
+    "sourceMap": true
+  },
+  "include": [
+    "server.ts",
+    "src/server/realtime.ts",
+    "src/db/**/*.ts",
+    "src/lib/constants.ts",
+    "src/lib/i18n.ts",
+    "src/lib/utils.ts",
+    "src/lib/shared.ts",
+    "src/lib/validation.ts",
+    "src/worker/**/*.ts"
+  ],
+  "exclude": ["node_modules", ".next", "dist-server", "firmware"]
+}
