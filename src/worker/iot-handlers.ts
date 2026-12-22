@@ -122,6 +122,72 @@ export async function handleHeartbeatMessage(
   });
 }
 
+const TERMINAL_COMMAND_STATES = new Set(['EXECUTED', 'REJECTED', 'EXPIRED', 'FAILED']);
+
+export async function handleStatusMessage(
+  prisma: PrismaClient,
+  branchCode: string,
+  machineCode: string,
+  rawPayload: unknown,
+  emitRealtime?: RealtimeEmitter
+) {
+  const payload = (rawPayload && typeof rawPayload === 'object'
+    ? rawPayload
+    : {}) as Record<string, unknown>;
+  const isOnline = payload.online !== false;
+
+  const machine = await prisma.machine.findUnique({
+    where: { machineCode },
+    include: { branch: true, device: true },
+  });
+  if (!machine || machine.branch.code !== branchCode || !machine.device) {
+    return;
+  }
+
+  const now = new Date();
+  if (!isOnline) {
+    const nextState =
+      machine.operationalState === 'OUT_OF_SERVICE' ||
+      machine.operationalState === 'MAINTENANCE_REQUIRED'
+        ? machine.operationalState
+        : 'OFFLINE';
+
+    await prisma.$transaction([
+      prisma.machineDevice.update({
+        where: { id: machine.device.id },
+        data: { isOnline: false, reportedState: 'OFFLINE' },
+      }),
+      prisma.machine.update({
+        where: { id: machine.id },
+        data: { operationalState: nextState },
+      }),
+      prisma.machineStatusHistory.create({
+        data: {
+          machineId: machine.id,
+          previousState: machine.operationalState,
+          newState: nextState,
+          source: 'MQTT_LWT',
+          reason: 'Device went offline ungracefully (MQTT Last Will)',
+        },
+      }),
+    ]);
+
+    await emitRealtime?.('machine:update', {
+      machineId: machine.id,
+      machineCode: machine.machineCode,
+      branchId: machine.branchId,
+      isOnline: false,
+      operationalState: nextState,
+      timestamp: now.toISOString(),
+    });
+  } else {
+    await prisma.machineDevice.update({
+      where: { id: machine.device.id },
+      data: { isOnline: true },
+    });
+  }
+}
+
 export async function handleAckMessage(
   prisma: PrismaClient,
   branchCode: string,
@@ -143,6 +209,19 @@ export async function handleAckMessage(
     throw new Error(`Unknown command ACK: ${ack.commandId}`);
   }
 
+  // Verify command nonce when present on the issued command
+  if (cmd.nonce && ack.nonce !== cmd.nonce) {
+    await prisma.deviceCommandAcknowledgement.create({
+      data: {
+        commandId: cmd.id,
+        status: 'REJECTED',
+        reason: 'ACK nonce mismatch',
+        rawPayload: rawPayload as object,
+      },
+    });
+    throw new Error(`ACK nonce mismatch for command ${ack.commandId}`);
+  }
+
   await prisma.deviceCommandAcknowledgement.create({
     data: {
       commandId: cmd.id,
@@ -153,6 +232,11 @@ export async function handleAckMessage(
       rawPayload: rawPayload as object,
     },
   });
+
+  // Never allow late or duplicate ACKs to overwrite terminal command states
+  if (TERMINAL_COMMAND_STATES.has(cmd.status)) {
+    return;
+  }
 
   const now = new Date();
   const cmdStatus =
@@ -175,7 +259,16 @@ export async function handleAckMessage(
 
   if (cmd.command === 'START' && cmd.sessionId && cmd.session) {
     if (ack.status === 'EXECUTED' || ack.status === 'ACCEPTED') {
-      const expectedEnd = new Date(now.getTime() + cmd.session.durationSeconds * 1000);
+      const rawEndMs = now.getTime() + cmd.session.durationSeconds * 1000;
+      const slotEndMs = cmd.booking?.slotEnd ? new Date(cmd.booking.slotEnd).getTime() : rawEndMs;
+      // Clamp expectedEndAt strictly to booking.slotEnd even if MQTT ACK arrives late
+      const clampedEndMs = cmd.isManualOverride ? rawEndMs : Math.min(rawEndMs, slotEndMs);
+      const expectedEnd = new Date(Math.max(now.getTime(), clampedEndMs));
+      const actualDurationSeconds = Math.max(
+        0,
+        Math.floor((expectedEnd.getTime() - now.getTime()) / 1000)
+      );
+
       await prisma.$transaction([
         prisma.washingSession.update({
           where: { id: cmd.session.id },
@@ -183,6 +276,7 @@ export async function handleAckMessage(
             status: 'RUNNING',
             startedAt: now,
             expectedEndAt: expectedEnd,
+            durationSeconds: actualDurationSeconds,
           },
         }),
         prisma.machine.update({
@@ -670,11 +764,48 @@ export async function completeExpiredSessions(
       status: 'RUNNING',
       expectedEndAt: { lte: now },
     },
+    include: { machine: { include: { device: true } } },
   });
+  let completedCount = 0;
   for (const s of expired) {
+    const dev = s.machine.device;
+    // Safety: never blindly mark completed if the ESP32 is offline or relay is still stuck active
+    if (dev && (!dev.isOnline || dev.relayActive)) {
+      await prisma.$transaction([
+        prisma.washingSession.update({
+          where: { id: s.id },
+          data: {
+            status: 'UNCERTAIN' as SessionStatus,
+            faultReason: !dev.isOnline
+              ? 'Expected end time reached while device is offline'
+              : 'Expected end time reached while relay is still reported active',
+          },
+        }),
+        prisma.notification.create({
+          data: {
+            audience: 'ADMIN',
+            type: 'SESSION_COMPLETION_UNCERTAIN',
+            title: `Verify Machine ${s.machine.machineCode} Cycle`,
+            body: `Session ${s.id} passed expectedEndAt while ${
+              !dev.isOnline ? 'device is offline' : 'relayActive is still true'
+            }. Inspect before finalizing.`,
+            metadata: { machineId: s.machineId, sessionId: s.id },
+          },
+        }),
+      ]);
+      await emitRealtime?.('command:uncertain', {
+        machineId: s.machineId,
+        branchId: s.machine.branchId,
+        sessionId: s.id,
+        reconciledAt: now.toISOString(),
+      });
+      continue;
+    }
+
     await completeSessionTx(prisma, s.id, emitRealtime);
+    completedCount++;
   }
-  return expired.length;
+  return completedCount;
 }
 
 export async function expireBookingHoldsAndWaitlist(prisma: PrismaClient) {

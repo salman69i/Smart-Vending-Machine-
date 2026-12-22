@@ -4,7 +4,9 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { Server as SocketIOServer } from 'socket.io';
+import { jwtVerify } from 'jose';
 import { prisma } from './src/db/index.js';
+import { STAFF_ROLES, type RoleName } from './src/lib/shared.js';
 import { emitRealtimeEvent, setSocketServer } from './src/server/realtime.js';
 
 try {
@@ -87,15 +89,74 @@ app.prepare().then(async () => {
     handle(req, res);
   });
 
+  const allowedOrigin = dev
+    ? true
+    : (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/+$/, '') || false;
+
   const io = new SocketIOServer(server, {
     path: '/socket.io',
-    cors: { origin: '*' },
+    cors: { origin: allowedOrigin, credentials: true },
   });
 
   setSocketServer(io);
 
+  io.use(async (socket, next) => {
+    try {
+      const cookieHeader = socket.handshake.headers.cookie || '';
+      const cookieName = process.env.SESSION_COOKIE_NAME || 'washflow_session';
+      const match = cookieHeader
+        .split(';')
+        .map((c) => c.trim())
+        .find((c) => c.startsWith(`${cookieName}=`));
+      const token = match ? decodeURIComponent(match.split('=').slice(1).join('=')) : null;
+
+      if (token) {
+        const secret = (process.env.JWT_SECRET || '').trim();
+        const signingKey =
+          secret ||
+          (dev
+            ? 'washflow-dev-jwt-secret-key-not-for-production-use-only-64-chars-min'
+            : '');
+        if (signingKey) {
+          const { payload } = await jwtVerify(token, new TextEncoder().encode(signingKey));
+          if (payload.sub && payload.sid) {
+            const session = await prisma.userSession.findUnique({
+              where: { id: String(payload.sid) },
+              include: { user: { select: { status: true } } },
+            });
+            if (
+              session &&
+              !session.revokedAt &&
+              session.expiresAt > new Date() &&
+              session.user.status !== 'DISABLED' &&
+              session.user.status !== 'SUSPENDED'
+            ) {
+              const roles = Array.isArray(payload.roles) ? (payload.roles as string[]) : [];
+              socket.data.userId = String(payload.sub);
+              socket.data.isStaff = roles.some((r) => STAFF_ROLES.includes(r as RoleName));
+            }
+          }
+        }
+      }
+      next();
+    } catch {
+      next();
+    }
+  });
+
   io.on('connection', (socket) => {
-    socket.emit('connected', { ts: new Date().toISOString() });
+    // Public room receives only non-PII machine operational states
+    socket.join('public:machines');
+    if (socket.data.userId) {
+      socket.join(`user:${socket.data.userId}`);
+    }
+    if (socket.data.isStaff) {
+      socket.join('admin');
+    }
+    socket.emit('connected', {
+      ts: new Date().toISOString(),
+      authenticated: Boolean(socket.data.userId),
+    });
   });
 
   let workerHandle: WorkerHandle | null = null;

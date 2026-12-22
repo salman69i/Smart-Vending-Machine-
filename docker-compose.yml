@@ -4,10 +4,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: washflow
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-washflow_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: washflow_db
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -20,7 +20,7 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -33,11 +33,12 @@ services:
     image: eclipse-mosquitto:2
     restart: unless-stopped
     ports:
-      - "1883:1883"
+      - "127.0.0.1:1883:1883"
       - "8883:8883"
     volumes:
       - ./infrastructure/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./infrastructure/mqtt/acl.conf:/mosquitto/config/acl.conf:ro
+      - ./infrastructure/mqtt/pwfile:/mosquitto/config/pwfile:ro
       - ./infrastructure/mqtt/certs:/mosquitto/certs:ro
       - mosquittodata:/mosquitto/data
       - mosquittologs:/mosquitto/log
@@ -47,6 +48,8 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.web
     restart: unless-stopped
+    env_file:
+      - .env
     depends_on:
       postgres:
         condition: service_healthy
@@ -54,14 +57,15 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgresql://washflow:${POSTGRES_PASSWORD:-washflow_change_me}@postgres:5432/washflow_db?schema=public
+      DATABASE_URL: postgresql://washflow:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/washflow_db?schema=public
       REDIS_MODE: redis
       REDIS_URL: redis://redis:6379
       MQTT_BROKER_MODE: external
       MQTT_URL: mqtt://mosquitto:1883
-      APP_URL: ${APP_URL:-http://localhost:3000}
-      JWT_SECRET: ${JWT_SECRET:-change_this_in_production_min_64_chars}
-      INTERNAL_WORKER_SECRET: ${INTERNAL_WORKER_SECRET:-change_this_worker_secret}
+      EMBED_WORKER: "false"
+      APP_URL: ${APP_URL:?APP_URL must be set}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      INTERNAL_WORKER_SECRET: ${INTERNAL_WORKER_SECRET:?INTERNAL_WORKER_SECRET must be set}
     ports:
       - "3000:3000"
 
@@ -70,6 +74,8 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.worker
     restart: unless-stopped
+    env_file:
+      - .env
     depends_on:
       postgres:
         condition: service_healthy
@@ -79,13 +85,13 @@ services:
         condition: service_started
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgresql://washflow:${POSTGRES_PASSWORD:-washflow_change_me}@postgres:5432/washflow_db?schema=public
+      DATABASE_URL: postgresql://washflow:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/washflow_db?schema=public
       REDIS_MODE: redis
       REDIS_URL: redis://redis:6379
       MQTT_BROKER_MODE: external
       MQTT_URL: mqtt://mosquitto:1883
       APP_URL: http://web:3000
-      INTERNAL_WORKER_SECRET: ${INTERNAL_WORKER_SECRET:-change_this_worker_secret}
+      INTERNAL_WORKER_SECRET: ${INTERNAL_WORKER_SECRET:?INTERNAL_WORKER_SECRET must be set}
 
 volumes:
   pgdata:

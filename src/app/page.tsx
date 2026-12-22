@@ -122,12 +122,12 @@ export default function HomePage() {
 
   useEffect(() => {
     if (socketConnected) return;
-    // Serverless fallback: poll every 15s when Socket.IO is unavailable (e.g. on Vercel)
+    // Serverless fallback: poll every 30s when Socket.IO is unavailable (paired with CDN s-maxage=5).
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadMachines();
       }
-    }, 15_000);
+    }, 30_000);
     return () => clearInterval(interval);
   }, [socketConnected]);
 

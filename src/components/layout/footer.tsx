@@ -40,8 +40,12 @@ export function Footer() {
           <ul className="space-y-2 text-xs text-slate-600">
             <li><Link href="/book" className="hover:text-sky-600">Book a Washing Slot</Link></li>
             <li><Link href="/m/dhk01-machine-01" className="hover:text-sky-600">Sample Machine QR Page</Link></li>
-            <li><Link href="/wallet" className="hover:text-sky-600">Wallet & Payment Sandbox</Link></li>
+            <li><Link href="/wallet" className="hover:text-sky-600">Wallet & Top-Up</Link></li>
             <li><Link href="/admin" className="hover:text-sky-600">Administration Portal</Link></li>
+            <li><Link href="/terms" className="hover:text-sky-600">Terms of Service</Link></li>
+            <li><Link href="/privacy" className="hover:text-sky-600">Privacy Policy</Link></li>
+            <li><Link href="/refund-policy" className="hover:text-sky-600">Refund Policy</Link></li>
+            <li><Link href="/contact" className="hover:text-sky-600">Contact Support</Link></li>
           </ul>
         </div>
 

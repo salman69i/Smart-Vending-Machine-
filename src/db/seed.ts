@@ -68,6 +68,7 @@ export async function seedDatabase(prisma: PrismaClient) {
     { code: '1000', name: 'Cash & Gateway Settlement Asset', type: 'ASSET' as const },
     { code: '1010', name: 'bKash Merchant Receivable', type: 'ASSET' as const },
     { code: '1020', name: 'Nagad Merchant Receivable', type: 'ASSET' as const },
+    { code: '1030', name: 'SSLCommerz Merchant Receivable', type: 'ASSET' as const },
     { code: '1090', name: 'Sandbox Test Receivable', type: 'ASSET' as const },
     { code: '2000', name: 'Customer Wallet Liability', type: 'LIABILITY' as const },
     { code: '4000', name: 'Washing Service Revenue', type: 'REVENUE' as const },

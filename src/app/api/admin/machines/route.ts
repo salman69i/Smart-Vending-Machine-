@@ -69,14 +69,16 @@ export async function POST(req: Request) {
       });
 
       const deviceId = input.deviceId || `ESP32_${input.machineCode}`;
+      const mqttUsername = `device_${input.machineCode.toLowerCase()}`;
+      const isSimulated = process.env.NODE_ENV !== 'production';
       await tx.machineDevice.create({
         data: {
           machineId: machine.id,
           deviceId,
-          mqttUsername: `device_${input.machineCode.toLowerCase()}`,
+          mqttUsername,
           mqttPasswordHash: devPassHash,
           isOnline: false,
-          isSimulated: true,
+          isSimulated,
         },
       });
 
@@ -101,7 +103,37 @@ export async function POST(req: Request) {
       return machine;
     });
 
-    return ok({ machine: created, provisionedMqttSecretOnce: devSecret }, 201);
+    const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+    const branchCode = branch?.code || 'BRANCH';
+    const mqttUsername = `device_${input.machineCode.toLowerCase()}`;
+    const baseTopic = `laundromat/${branchCode}/${input.machineCode}`;
+    const aclSnippet = [
+      `user ${mqttUsername}`,
+      `topic write ${baseTopic}/status`,
+      `topic write ${baseTopic}/heartbeat`,
+      `topic write ${baseTopic}/ack`,
+      `topic write ${baseTopic}/telemetry`,
+      `topic write ${baseTopic}/event`,
+      `topic read  ${baseTopic}/command`,
+    ].join('\n');
+
+    return ok(
+      {
+        machine: created,
+        mqttUsername,
+        provisionedMqttSecretOnce: devSecret,
+        topics: {
+          status: `${baseTopic}/status`,
+          heartbeat: `${baseTopic}/heartbeat`,
+          command: `${baseTopic}/command`,
+          ack: `${baseTopic}/ack`,
+          telemetry: `${baseTopic}/telemetry`,
+          event: `${baseTopic}/event`,
+        },
+        aclSnippet,
+      },
+      201
+    );
   } catch (err) {
     return handleApiError(err);
   }

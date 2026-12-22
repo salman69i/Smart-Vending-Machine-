@@ -5,6 +5,10 @@
 2. Generate Mosquitto password file & TLS certificates:
    ```bash
    bash scripts/generate-mqtt-certs.sh
+   docker run --rm -v "$(pwd)/infrastructure/mqtt:/mosquitto/config" eclipse-mosquitto:2 \
+     mosquitto_passwd -c -b /mosquitto/config/pwfile washflow_backend "STRONG_BACKEND_PASSWORD"
+   docker run --rm -v "$(pwd)/infrastructure/mqtt:/mosquitto/config" eclipse-mosquitto:2 \
+     mosquitto_passwd -b /mosquitto/config/pwfile device_dhk01_m01 "STRONG_DEVICE_PASSWORD"
    ```
 3. Build and launch PostgreSQL, Redis, Mosquitto, Web, and Worker:
    ```bash
@@ -12,7 +16,7 @@
    ```
 4. Run database migrations:
    ```bash
-   docker compose exec web npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma
+   docker compose exec web npx prisma migrate deploy
    ```
 5. Verify health endpoint:
    ```bash

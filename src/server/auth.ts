@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { Redis } from 'ioredis';
 import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
 import { prisma } from '@/db';
@@ -11,7 +12,15 @@ const SESSION_COOKIE = process.env.SESSION_COOKIE_NAME || 'washflow_session';
 const SESSION_TTL_HOURS = Number(process.env.SESSION_TTL_HOURS || 168);
 
 function getJwtSecret(): Uint8Array {
-  const secret = process.env.JWT_SECRET || 'washflow-dev-jwt-secret-key-not-for-production-use-only-64-chars-min';
+  const secret = (process.env.JWT_SECRET || '').trim();
+  if (!secret || secret.startsWith('replace-with-')) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_SECRET must be configured with a strong secret in production');
+    }
+    return new TextEncoder().encode(
+      'washflow-dev-jwt-secret-key-not-for-production-use-only-64-chars-min'
+    );
+  }
   return new TextEncoder().encode(secret);
 }
 
@@ -343,28 +352,65 @@ export function resolveUserLookup(identifier: string) {
 }
 
 export async function createPhoneOtpToken(userId: string): Promise<{ code: string; sandboxMode: boolean }> {
-  const sandboxMode = (process.env.PHONE_VERIFICATION_MODE || 'sandbox') === 'sandbox';
+  const rawMode = (process.env.PHONE_VERIFICATION_MODE || '').trim();
+  const sandboxMode =
+    rawMode === 'sandbox'
+      ? true
+      : rawMode === 'sms_provider'
+        ? false
+        : process.env.NODE_ENV !== 'production';
   const code = sandboxMode
     ? '123456'
     : String(crypto.randomInt(100000, 999999));
 
-  await prisma.verificationToken.create({
-    data: {
-      userId,
-      purpose: 'PHONE_OTP',
-      tokenHash: hashToken(code),
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-    },
-  });
+  // Invalidate any prior unused PHONE_OTP tokens for this user before issuing a new one
+  await prisma.$transaction([
+    prisma.verificationToken.updateMany({
+      where: { userId, purpose: 'PHONE_OTP', usedAt: null },
+      data: { usedAt: new Date() },
+    }),
+    prisma.verificationToken.create({
+      data: {
+        userId,
+        purpose: 'PHONE_OTP',
+        tokenHash: hashToken(code),
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      },
+    }),
+  ]);
 
   return { code, sandboxMode };
 }
 
-// Lightweight sliding-window rate limiter (per IP/key)
+// Lightweight sliding-window rate limiter (per IP/key) with periodic pruning.
+// Uses Redis (INCR + EXPIRE) when REDIS_MODE=redis via checkRateLimitAsync().
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+let rateLimitRedis: Redis | null = null;
+
+function getRateLimitRedis(): Redis | null {
+  if ((process.env.REDIS_MODE || '').trim() !== 'redis' || !(process.env.REDIS_URL || '').trim()) {
+    return null;
+  }
+  if (!rateLimitRedis) {
+    rateLimitRedis = new Redis(process.env.REDIS_URL!.trim(), {
+      maxRetriesPerRequest: 1,
+      connectTimeout: 2000,
+      lazyConnect: true,
+    });
+    rateLimitRedis.on('error', () => {
+      // Fallback to in-memory limiter on transient Redis issues
+    });
+  }
+  return rateLimitRedis;
+}
 
 export function checkRateLimit(key: string, maxRequests = 30, windowMs = 60_000): boolean {
   const now = Date.now();
+  if (rateLimitBuckets.size > 10_000) {
+    for (const [k, v] of rateLimitBuckets) {
+      if (v.resetAt < now) rateLimitBuckets.delete(k);
+    }
+  }
   const bucket = rateLimitBuckets.get(key);
   if (!bucket || bucket.resetAt < now) {
     rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -375,6 +421,25 @@ export function checkRateLimit(key: string, maxRequests = 30, windowMs = 60_000)
   }
   bucket.count += 1;
   return true;
+}
+
+export async function checkRateLimitAsync(
+  key: string,
+  maxRequests = 30,
+  windowMs = 60_000
+): Promise<boolean> {
+  const redis = getRateLimitRedis();
+  if (!redis) return checkRateLimit(key, maxRequests, windowMs);
+  try {
+    const rKey = `rl:${key}`;
+    const count = await redis.incr(rKey);
+    if (count === 1) {
+      await redis.pexpire(rKey, windowMs);
+    }
+    return count <= maxRequests;
+  } catch {
+    return checkRateLimit(key, maxRequests, windowMs);
+  }
 }
 
 export function getCookieConfig(expiresAt: Date) {

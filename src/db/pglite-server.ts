@@ -109,14 +109,27 @@ export async function startLocalPostgresServer(options?: {
   }
 
   const applyMigrations = async () => {
-    const check = await db.query<{ exists: boolean }>(
+    const migrationsRoot = path.resolve(process.cwd(), 'prisma/migrations');
+    const checkInit = await db.query<{ exists: boolean }>(
       `SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'Branch') AS "exists";`
     );
-    if (check.rows[0]?.exists) return;
+    if (!checkInit.rows[0]?.exists) {
+      const initSql = fs
+        .readFileSync(path.join(migrationsRoot, '0001_init/migration.sql'), 'utf8')
+        .replace(/^\uFEFF/, '');
+      await db.exec(initSql);
+    }
 
-    const migrationPath = path.resolve(process.cwd(), 'prisma/migrations/0001_init/migration.sql');
-    const sql = fs.readFileSync(migrationPath, 'utf8').replace(/^\uFEFF/, '');
-    await db.exec(sql);
+    const checkV2 = await db.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'PushSubscription') AS "exists";`
+    );
+    if (!checkV2.rows[0]?.exists) {
+      const v2Path = path.join(migrationsRoot, '0002_commercial_readiness/migration.sql');
+      if (fs.existsSync(v2Path)) {
+        const v2Sql = fs.readFileSync(v2Path, 'utf8').replace(/^\uFEFF/, '');
+        await db.exec(v2Sql);
+      }
+    }
   };
 
   const connectionString = `postgresql://postgres:postgres@127.0.0.1:${port}/postgres?sslmode=disable&connection_limit=1&pgbouncer=true`;

@@ -11,6 +11,7 @@ import {
   hashPassword,
 } from '@/server/auth';
 import { fail, getClientIp, handleApiError } from '@/server/http';
+import { sendSms } from '@/server/notifications';
 
 export async function POST(req: Request) {
   try {
@@ -50,6 +51,9 @@ export async function POST(req: Request) {
           preferredLang: input.preferredLang,
           status: 'ACTIVE',
           phoneVerified: false,
+          ...(input.acceptTerms
+            ? { acceptedTermsAt: new Date(), acceptedPrivacyAt: new Date() }
+            : {}),
         },
       });
 
@@ -92,6 +96,14 @@ export async function POST(req: Request) {
     });
 
     const otp = await createPhoneOtpToken(user.id);
+    if (!otp.sandboxMode) {
+      await sendSms({
+        toPhone: user.phone,
+        message: `Your WashFlow BD verification code is ${otp.code}. It expires in 10 minutes.`,
+      }).catch((err) => {
+        console.error('[Register SMS OTP Error]', err);
+      });
+    }
     const { jwt, expiresAt } = await createAuthSession(user.id, {
       userAgent: req.headers.get('user-agent'),
       ipAddress: ip,

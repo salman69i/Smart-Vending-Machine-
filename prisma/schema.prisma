@@ -74,6 +74,7 @@ enum SessionStatus {
 enum PaymentGateway {
   BKASH
   NAGAD
+  SSLCOMMERZ
   SANDBOX
   WALLET
 }
@@ -234,6 +235,11 @@ model User {
   phoneVerified   Boolean       @default(false)
   emailVerified   Boolean       @default(false)
   preferredLang   String        @default("en")
+  acceptedTermsAt DateTime?
+  acceptedPrivacyAt DateTime?
+  deletedAt       DateTime?
+  totpEnabled     Boolean       @default(false)
+  totpSecretEnc   String?
   lastLoginAt     DateTime?
   lastActiveAt    DateTime?
   createdAt       DateTime      @default(now())
@@ -244,6 +250,7 @@ model User {
   roles                   UserRole[]
   sessions                UserSession[]
   verificationTokens      VerificationToken[]
+  pushSubscriptions       PushSubscription[]
   wallet                  Wallet?
   loyaltyAccount          LoyaltyAccount?
   bookings                Booking[]
@@ -369,6 +376,7 @@ model VerificationToken {
   userId    String
   purpose   String    // PHONE_OTP | EMAIL_VERIFY | PASSWORD_RESET
   tokenHash String
+  attempts  Int       @default(0)
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())
@@ -377,6 +385,21 @@ model VerificationToken {
 
   @@index([userId, purpose])
   @@index([expiresAt])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 // ============================================================================

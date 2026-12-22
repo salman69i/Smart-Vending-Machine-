@@ -194,6 +194,9 @@ export async function createBookingHold(
       );
     }
 
+    // Acquire per-machine transaction advisory lock (works on both PostgreSQL 16 and PGlite)
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${machine.id}))`;
+
     // Conflict check inside DB transaction
     const conflictingBooking = await tx.booking.findFirst({
       where: {
@@ -327,6 +330,9 @@ export async function confirmBookingFromHold(
       });
     }
 
+    // Acquire per-machine transaction advisory lock to eliminate confirm race conditions
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${hold.machineId}))`;
+
     // Re-check for any overlapping confirmed booking
     const conflict = await tx.booking.findFirst({
       where: {
@@ -343,6 +349,43 @@ export async function confirmBookingFromHold(
       });
     }
 
+    // Re-verify promo coupon atomically at confirmation time
+    if (hold.promoCode) {
+      const coupon = await tx.coupon.findUnique({
+        where: { code: hold.promoCode },
+        include: { promotion: true },
+      });
+      if (
+        !coupon ||
+        !coupon.isActive ||
+        !coupon.promotion.isActive ||
+        coupon.promotion.startsAt > now ||
+        coupon.promotion.endsAt < now
+      ) {
+        throw Object.assign(
+          new Error(`Promo code "${hold.promoCode}" is no longer valid or active`),
+          { status: 409, code: 'COUPON_NO_LONGER_VALID' }
+        );
+      }
+      if (coupon.usageLimit !== null) {
+        const incremented = await tx.coupon.updateMany({
+          where: { id: coupon.id, usedCount: { lt: coupon.usageLimit } },
+          data: { usedCount: { increment: 1 } },
+        });
+        if (incremented.count !== 1) {
+          throw Object.assign(
+            new Error(`Promo code "${hold.promoCode}" reached its usage limit`),
+            { status: 409, code: 'COUPON_LIMIT_REACHED' }
+          );
+        }
+      } else {
+        await tx.coupon.update({
+          where: { id: coupon.id },
+          data: { usedCount: { increment: 1 } },
+        });
+      }
+    }
+
     const baseAmount = roundMoney(Number(hold.cycle.priceBdt));
     let finalAmount = roundMoney(Number(hold.quotedAmountBdt));
     let totalDiscount = roundMoney(Number(hold.discountBdt));
@@ -356,13 +399,17 @@ export async function confirmBookingFromHold(
         const maxDiscountByPoints = Math.floor(loyalty.points / 10);
         const loyaltyDiscount = Math.min(maxDiscountByPrice, maxDiscountByPoints);
         if (loyaltyDiscount > 0) {
-          redeemedPoints = loyaltyDiscount * 10;
-          finalAmount = roundMoney(finalAmount - loyaltyDiscount);
-          totalDiscount = roundMoney(totalDiscount + loyaltyDiscount);
-          await tx.loyaltyAccount.update({
-            where: { id: loyalty.id },
-            data: { points: { decrement: redeemedPoints } },
+          const candidatePoints = loyaltyDiscount * 10;
+          // Atomic conditional decrement prevents concurrent double-spend of loyalty points
+          const decremented = await tx.loyaltyAccount.updateMany({
+            where: { id: loyalty.id, points: { gte: candidatePoints } },
+            data: { points: { decrement: candidatePoints } },
           });
+          if (decremented.count === 1) {
+            redeemedPoints = candidatePoints;
+            finalAmount = roundMoney(finalAmount - loyaltyDiscount);
+            totalDiscount = roundMoney(totalDiscount + loyaltyDiscount);
+          }
         }
       }
     }
@@ -419,13 +466,6 @@ export async function confirmBookingFromHold(
       where: { id: hold.id },
       data: { status: 'CONVERTED' },
     });
-
-    if (hold.promoCode) {
-      await tx.coupon.updateMany({
-        where: { code: hold.promoCode },
-        data: { usedCount: { increment: 1 } },
-      });
-    }
 
     await tx.bookingStatusHistory.create({
       data: {

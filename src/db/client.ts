@@ -7,6 +7,10 @@ const globalForPrisma = globalThis as unknown as {
 function getOrCreateClient(): PrismaClient {
   if (!globalForPrisma.prisma) {
     globalForPrisma.prisma = new PrismaClient({
+      transactionOptions: {
+        maxWait: 10_000,
+        timeout: 20_000,
+      },
       log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
     });
   }

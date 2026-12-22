@@ -45,10 +45,12 @@ export async function startEmbeddedMqttBroker(
         if (!device) {
           return callback(Object.assign(new Error('Unknown device'), { returnCode: 4 }), false);
         }
-        // In local test/sim mode allow matching either bcrypt hash or dev simulator secret
+        // Allow dev simulator shortcut ONLY outside production
         const match =
           (await bcrypt.compare(passStr, device.mqttPasswordHash)) ||
-          (device.isSimulated && passStr === 'dev-sim-secret-change-in-prod');
+          (process.env.NODE_ENV !== 'production' &&
+            device.isSimulated &&
+            passStr === 'dev-sim-secret-change-in-prod');
         if (!match) {
           return callback(Object.assign(new Error('Bad device password'), { returnCode: 4 }), false);
         }

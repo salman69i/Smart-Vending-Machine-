@@ -1,5 +1,6 @@
+import { NextResponse } from 'next/server';
 import { prisma } from '@/db';
-import { handleApiError, ok } from '@/server/http';
+import { handleApiError } from '@/server/http';
 
 export async function GET(req: Request) {
   try {
@@ -11,7 +12,7 @@ export async function GET(req: Request) {
       prisma.machine.findMany({
         where: branchId ? { branchId } : undefined,
         include: {
-          branch: true,
+          branch: { select: { id: true, code: true, name: true, nameBn: true } },
           device: {
             select: {
               deviceId: true,
@@ -28,10 +29,11 @@ export async function GET(req: Request) {
           },
           washingSessions: {
             where: { status: { in: ['STARTING', 'RUNNING', 'PAUSED'] } },
+            select: { id: true, status: true, startedAt: true, expectedEndAt: true },
             take: 1,
           },
           cycleCompatibilities: {
-            include: { cycle: true },
+            include: { cycle: { select: { id: true, code: true, name: true } } },
           },
         },
         orderBy: { machineCode: 'asc' },
@@ -42,7 +44,15 @@ export async function GET(req: Request) {
       }),
     ]);
 
-    return ok({ branches, machines, cycles });
+    return NextResponse.json(
+      { ok: true, data: { branches, machines, cycles } },
+      {
+        headers: {
+          // Short edge cache keeps live status fresh while dramatically cutting latency & DB load.
+          'Cache-Control': 'public, s-maxage=5, stale-while-revalidate=20',
+        },
+      }
+    );
   } catch (err) {
     return handleApiError(err);
   }

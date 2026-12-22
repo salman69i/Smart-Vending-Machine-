@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { MachineStatusBadge } from '@/components/machines/status-badge';
-import { formatBdt, formatDhakaDateTime } from '@/lib/shared';
+import { formatBdt, formatDhakaDateTime, getBookingStartWindowState } from '@/lib/shared';
 
 interface DashboardData {
   user: {
@@ -35,6 +35,7 @@ interface DashboardData {
   activeBooking: {
     id: string;
     bookingNumber: string;
+    slotEnd?: string;
     machine: { id: string; machineCode: string; name: string; qrSlug: string };
     cycle: { name: string; durationMinutes: number };
     washingSession: {
@@ -114,10 +115,12 @@ export default function CustomerDashboardPage() {
     else if (!loadingUser) setLoading(false);
   }, [loadingUser, user, loadDashboard]);
 
+  const hasTimedCard = Boolean(data?.activeBooking || data?.nextReservation);
   useEffect(() => {
+    if (!hasTimedCard) return;
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [hasTimedCard]);
 
   useEffect(() => {
     if (!socket) return;
@@ -205,7 +208,11 @@ export default function CustomerDashboardPage() {
   const sess = data.activeBooking?.washingSession;
   if (sess && sess.startedAt && sess.expectedEndAt) {
     const startMs = new Date(sess.startedAt).getTime();
-    const endMs = new Date(sess.expectedEndAt).getTime();
+    const rawEndMs = new Date(sess.expectedEndAt).getTime();
+    const slotEndMs = data.activeBooking?.slotEnd
+      ? new Date(data.activeBooking.slotEnd).getTime()
+      : rawEndMs;
+    const endMs = Math.min(rawEndMs, slotEndMs);
     const total = Math.max(1, endMs - startMs);
     const elapsed = Math.max(0, nowMs - startMs);
     progressPct = Math.min(100, Math.round((elapsed / total) * 100));
@@ -336,48 +343,91 @@ export default function CustomerDashboardPage() {
                 </div>
               </div>
             ) : data.nextReservation ? (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="font-semibold">{data.nextReservation.machine.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {data.nextReservation.bookingNumber} • {data.nextReservation.cycle.name}
+              (() => {
+                const startWindow = getBookingStartWindowState(
+                  data.nextReservation.slotStart,
+                  data.nextReservation.slotEnd,
+                  nowMs
+                );
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold">{data.nextReservation.machine.name}</div>
+                        <div className="text-xs text-slate-500">
+                          {data.nextReservation.bookingNumber} • {data.nextReservation.cycle.name}
+                        </div>
+                        <div className="text-xs text-sky-700 mt-1">
+                          Slot: {formatDhakaDateTime(data.nextReservation.slotStart, locale)} –{' '}
+                          {formatDhakaDateTime(data.nextReservation.slotEnd, locale)}
+                        </div>
+                        <div className="mt-1.5">
+                          <Badge
+                            variant={
+                              startWindow.phase === 'ACTIVE'
+                                ? 'success'
+                                : startWindow.phase === 'BEFORE'
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                          >
+                            {startWindow.label}
+                          </Badge>
+                        </div>
+                      </div>
+                      <Badge variant="purple">CONFIRMED</Badge>
                     </div>
-                    <div className="text-xs text-sky-700 mt-1">
-                      Slot: {formatDhakaDateTime(data.nextReservation.slotStart, locale)}
+                    {startWindow.phase === 'ACTIVE' &&
+                      startWindow.secondsRemaining <
+                        data.nextReservation.cycle.durationMinutes * 60 && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                          Starting late: wash timer will stop at slot end (
+                          {Math.floor(startWindow.secondsRemaining / 60)}m{' '}
+                          {String(startWindow.secondsRemaining % 60).padStart(2, '0')}s left) so the
+                          next booking is not overlapped.
+                        </div>
+                      )}
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        disabled={!startWindow.canStart}
+                        title={
+                          startWindow.canStart
+                            ? 'Authorize and start your reserved machine'
+                            : startWindow.label
+                        }
+                        onClick={() =>
+                          handleStartBooking(
+                            data.nextReservation!.machine.id,
+                            data.nextReservation!.id
+                          )
+                        }
+                      >
+                        <Play className="w-4 h-4" />
+                        {startWindow.phase === 'BEFORE'
+                          ? startWindow.label
+                          : startWindow.phase === 'EXPIRED'
+                            ? 'Slot Expired'
+                            : dict.machines.startMachine}
+                      </Button>
+                      <Button size="sm" variant="outline" asChild>
+                        <Link href={`/m/${data.nextReservation.machine.qrSlug}`}>
+                          <QrCode className="w-4 h-4" />
+                          Open Machine QR
+                        </Link>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => handleCancelBooking(data.nextReservation!.id)}
+                      >
+                        <XCircle className="w-4 h-4 text-rose-600" />
+                        Cancel
+                      </Button>
                     </div>
                   </div>
-                  <Badge variant="purple">CONFIRMED</Badge>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      handleStartBooking(
-                        data.nextReservation!.machine.id,
-                        data.nextReservation!.id
-                      )
-                    }
-                  >
-                    <Play className="w-4 h-4" />
-                    {dict.machines.startMachine}
-                  </Button>
-                  <Button size="sm" variant="outline" asChild>
-                    <Link href={`/m/${data.nextReservation.machine.qrSlug}`}>
-                      <QrCode className="w-4 h-4" />
-                      Open Machine QR
-                    </Link>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => handleCancelBooking(data.nextReservation!.id)}
-                  >
-                    <XCircle className="w-4 h-4 text-rose-600" />
-                    Cancel
-                  </Button>
-                </div>
-              </div>
+                );
+              })()
             ) : (
               <div className="text-sm text-slate-500 py-4">
                 No active wash or upcoming reservation.{' '}

@@ -190,9 +190,29 @@ void publishTelemetry() {
     doc["currentAmps"] = relayActive ? 0.05 : 0.00;
     doc["voltageVolts"] = 5.0;
   #else
-    int rawAdc = analogRead(PIN_CURRENT_ADC);
-    doc["currentAmps"] = (rawAdc / 4095.0) * 15.0;
-    doc["voltageVolts"] = 220.0;
+    // Sample RMS AC current across multiple cycles (~40ms covers two 50Hz AC mains periods)
+    // Calibrated for SCT-013 / ACS712 centered around mid-rail ADC bias (~2048).
+    const unsigned long sampleWindowMs = 40UL;
+    const unsigned long sampleStart = millis();
+    unsigned long sampleCount = 0;
+    double sumSq = 0.0;
+    double sum = 0.0;
+    double readings[120];
+    while (millis() - sampleStart < sampleWindowMs && sampleCount < 120) {
+      double adc = static_cast<double>(analogRead(PIN_CURRENT_ADC));
+      readings[sampleCount++] = adc;
+      sum += adc;
+      delayMicroseconds(250);
+    }
+    double mean = sampleCount > 0 ? (sum / sampleCount) : 2048.0;
+    for (unsigned long i = 0; i < sampleCount; i++) {
+      double diff = readings[i] - mean;
+      sumSq += diff * diff;
+    }
+    double rmsAdc = sampleCount > 0 ? sqrt(sumSq / sampleCount) : 0.0;
+    // Scale factor depends on CT/burden resistor; replace with bench-calibrated constant or PZEM-004T reading.
+    doc["currentAmps"] = (rmsAdc / 2048.0) * 15.0;
+    doc["voltageVolts"] = 220.0; // Override with PZEM-004T UART voltage when fitted
   #endif
   doc["waterLeakDetected"] = isWaterLeakDetected();
   doc["doorLocked"] = isDoorClosed();
@@ -283,14 +303,53 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     cycleDurationMillis = durationSec * 1000UL;
     cycleStartedMillis = millis();
     currentState = MachineOpState::RUNNING;
+    prefs.putBool("wasRunning", true);
     setRelayOutput(true);
     publishAck(cmdId, "EXECUTED", "Relay control interface activated", nonce);
     publishHeartbeat();
     return;
   }
 
+  if (command == "PAUSE") {
+    if (currentState != MachineOpState::RUNNING || cycleDurationMillis == 0) {
+      publishAck(cmdId, "REJECTED", "No active running cycle to pause", nonce);
+      return;
+    }
+    unsigned long elapsed = millis() - cycleStartedMillis;
+    cycleDurationMillis = elapsed < cycleDurationMillis ? (cycleDurationMillis - elapsed) : 0;
+    setRelayOutput(false);
+    prefs.putBool("wasRunning", false);
+    currentState = MachineOpState::PAUSED;
+    publishAck(cmdId, "EXECUTED", "Cycle paused safely; relay de-energized", nonce);
+    publishHeartbeat();
+    return;
+  }
+
+  if (command == "RESUME") {
+    if (currentState != MachineOpState::PAUSED || cycleDurationMillis == 0) {
+      publishAck(cmdId, "REJECTED", "No paused cycle to resume", nonce);
+      return;
+    }
+    if (persistentFaultLatched || isPhysicalEStopTriggered() || isWaterLeakDetected()) {
+      publishAck(cmdId, "REJECTED", "Safety fault or leak interlock active", nonce);
+      return;
+    }
+    if (!isDoorClosed()) {
+      publishAck(cmdId, "REJECTED", "Door interlock open", nonce);
+      return;
+    }
+    cycleStartedMillis = millis();
+    currentState = MachineOpState::RUNNING;
+    prefs.putBool("wasRunning", true);
+    setRelayOutput(true);
+    publishAck(cmdId, "EXECUTED", "Cycle resumed for remaining duration", nonce);
+    publishHeartbeat();
+    return;
+  }
+
   if (command == "STOP" || command == "EMERGENCY_STOP") {
     setRelayOutput(false);
+    prefs.putBool("wasRunning", false);
     activeSessionId = "";
     cycleDurationMillis = 0;
     if (command == "EMERGENCY_STOP") {
@@ -413,6 +472,8 @@ void setup() {
   #if MQTT_USE_TLS
     networkClient.setCACert(MQTT_ROOT_CA_PEM);
   #endif
+  // PubSubClient defaults to 256 bytes, which silently drops heartbeats, ACKs, and START payloads.
+  mqttClient.setBufferSize(1024);
   mqttClient.setServer(MQTT_BROKER_HOST, MQTT_BROKER_PORT);
   mqttClient.setCallback(onMqttMessage);
 
@@ -438,6 +499,7 @@ void loop() {
   // Safety Interlock Polling
   if (isPhysicalEStopTriggered() && !persistentFaultLatched) {
     setRelayOutput(false);
+    prefs.putBool("wasRunning", false);
     persistentFaultLatched = true;
     latchedFaultCode = "PHYSICAL_ESTOP";
     prefs.putBool("fault", true);
@@ -449,6 +511,7 @@ void loop() {
 
   if (isWaterLeakDetected() && !persistentFaultLatched) {
     setRelayOutput(false);
+    prefs.putBool("wasRunning", false);
     persistentFaultLatched = true;
     latchedFaultCode = "WATER_LEAK";
     prefs.putBool("fault", true);
@@ -462,6 +525,7 @@ void loop() {
   if (currentState == MachineOpState::RUNNING && cycleDurationMillis > 0) {
     if (millis() - cycleStartedMillis >= cycleDurationMillis) {
       setRelayOutput(false);
+      prefs.putBool("wasRunning", false);
       cycleDurationMillis = 0;
       activeSessionId = "";
       currentState = MachineOpState::AVAILABLE;

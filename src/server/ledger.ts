@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import type { PrismaTransactionClient, PaymentGateway, LedgerDirection } from '@/db';
-import { roundMoney } from '@/lib/shared';
+import type { PrismaTransactionClient, PaymentGateway, LedgerDirection } from '../db/index.js';
+import { roundMoney } from '../lib/shared.js';
 
 export interface DoubleEntryLine {
   accountCode: string;
@@ -64,29 +64,25 @@ export async function postDoubleEntryTx(
   }
 
   const entryGroupId = `LED-${crypto.randomUUID()}`;
-  const created = [];
-
-  for (const line of input.entries) {
+  const rows = input.entries.map((line) => {
     const account = accountMap.get(line.accountCode)!;
-    const row = await tx.ledgerEntry.create({
-      data: {
-        entryGroupId,
-        accountId: account.id,
-        direction: line.direction,
-        amountBdt: roundMoney(line.amountBdt),
-        referenceType: input.referenceType,
-        referenceId: input.referenceId,
-        gateway: input.gateway ?? null,
-        gatewayRef: input.gatewayRef ?? null,
-        customerId: input.customerId ?? null,
-        bookingId: input.bookingId ?? null,
-        description: line.description,
-        isSandbox: input.isSandbox ?? false,
-        compensatingOfId: input.compensatingOfId ?? null,
-      },
-    });
-    created.push(row);
-  }
+    return {
+      entryGroupId,
+      accountId: account.id,
+      direction: line.direction,
+      amountBdt: roundMoney(line.amountBdt),
+      referenceType: input.referenceType,
+      referenceId: input.referenceId,
+      gateway: input.gateway ?? null,
+      gatewayRef: input.gatewayRef ?? null,
+      customerId: input.customerId ?? null,
+      bookingId: input.bookingId ?? null,
+      description: line.description,
+      isSandbox: input.isSandbox ?? false,
+      compensatingOfId: input.compensatingOfId ?? null,
+    };
+  });
 
-  return { entryGroupId, entries: created };
+  await tx.ledgerEntry.createMany({ data: rows });
+  return { entryGroupId, entries: rows };
 }

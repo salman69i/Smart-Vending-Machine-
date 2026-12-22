@@ -38,13 +38,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/me', { cache: 'no-store' });
+      const res = await fetch('/api/auth/session', { cache: 'no-store' });
       if (res.ok) {
         const json = await res.json();
-        if (json.ok) {
-          setUser(json.data);
-          if (json.data.preferredLang === 'bn' || json.data.preferredLang === 'en') {
-            setLocaleState(json.data.preferredLang);
+        const userData = json.ok ? json.data?.user : null;
+        if (userData) {
+          setUser(userData);
+          if (userData.preferredLang === 'bn' || userData.preferredLang === 'en') {
+            setLocaleState(userData.preferredLang);
           }
           return;
         }
@@ -82,9 +83,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    const s = io({ path: '/socket.io', transports: ['websocket', 'polling'] });
+    const explicitSocketUrl = (process.env.NEXT_PUBLIC_SOCKET_URL || '').trim();
+    const explicitEnabled = process.env.NEXT_PUBLIC_ENABLE_SOCKET === 'true';
+    const isLocalHost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+    // Vercel serverless does not host /socket.io — only connect when configured or running locally.
+    if (!explicitSocketUrl && !explicitEnabled && !isLocalHost) {
+      return;
+    }
+
+    const s = io(explicitSocketUrl || undefined, {
+      path: '/socket.io',
+      transports: ['websocket', 'polling'],
+      reconnectionAttempts: 3,
+      reconnectionDelay: 2000,
+    });
     s.on('connect', () => setSocketConnected(true));
     s.on('disconnect', () => setSocketConnected(false));
+    s.on('connect_error', () => setSocketConnected(false));
     setSocket(s);
 
     return () => {

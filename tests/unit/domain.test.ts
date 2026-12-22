@@ -5,6 +5,8 @@ import {
   formatBdt,
   calculateCyclePrice,
   calculateRefundAmount,
+  calculateCappedSessionDurationSeconds,
+  getBookingStartWindowState,
   parseMqttTopic,
   MQTT_TOPICS,
   DEFAULT_ROLE_PERMISSIONS,
@@ -134,5 +136,64 @@ describe('Shared Domain Utilities & Validation', () => {
     expect(() =>
       iotCommandSchema.parse({ machineId: 'not-a-cuid', command: 'START' })
     ).toThrow();
+  });
+
+  it('enforces strict [slotStart, slotEnd] start window boundaries', () => {
+    const start = new Date('2026-12-22T09:00:00.000Z');
+    const end = new Date('2026-12-22T09:45:00.000Z');
+
+    const before = getBookingStartWindowState(start, end, start.getTime() - 1000);
+    expect(before.canStart).toBe(false);
+    expect(before.phase).toBe('BEFORE');
+    expect(before.label).toContain('Available in');
+
+    const atStart = getBookingStartWindowState(start, end, start.getTime());
+    expect(atStart.canStart).toBe(true);
+    expect(atStart.phase).toBe('ACTIVE');
+
+    const mid = getBookingStartWindowState(start, end, start.getTime() + 15 * 60_000);
+    expect(mid.canStart).toBe(true);
+    expect(mid.phase).toBe('ACTIVE');
+
+    const atEnd = getBookingStartWindowState(start, end, end.getTime());
+    expect(atEnd.canStart).toBe(true);
+    expect(atEnd.phase).toBe('ACTIVE');
+
+    const after = getBookingStartWindowState(start, end, end.getTime() + 1000);
+    expect(after.canStart).toBe(false);
+    expect(after.phase).toBe('EXPIRED');
+    expect(after.label).toBe('Slot window expired');
+  });
+
+  it('caps session duration strictly at booking slotEnd to prevent overlap', () => {
+    const start = new Date('2026-12-22T09:00:00.000Z');
+    const end = new Date('2026-12-22T09:45:00.000Z');
+    const fullCycleSec = 45 * 60;
+
+    // On-time start: full 45 minutes allowed, ends right at slotEnd
+    const onTime = calculateCappedSessionDurationSeconds(fullCycleSec, end, start.getTime());
+    expect(onTime.capped).toBe(false);
+    expect(onTime.durationSeconds).toBe(2700);
+    expect(onTime.expectedEndAt.getTime()).toBe(end.getTime());
+
+    // Started 20 minutes late: capped to 25 minutes (1500s), ends strictly at slotEnd
+    const late = calculateCappedSessionDurationSeconds(
+      fullCycleSec,
+      end,
+      start.getTime() + 20 * 60_000
+    );
+    expect(late.capped).toBe(true);
+    expect(late.durationSeconds).toBe(1500);
+    expect(late.expectedEndAt.getTime()).toBe(end.getTime());
+
+    // Past slotEnd: 0 seconds allowed
+    const expired = calculateCappedSessionDurationSeconds(
+      fullCycleSec,
+      end,
+      end.getTime() + 60_000
+    );
+    expect(expired.capped).toBe(true);
+    expect(expired.durationSeconds).toBe(0);
+    expect(expired.expectedEndAt.getTime()).toBeLessThanOrEqual(end.getTime());
   });
 });

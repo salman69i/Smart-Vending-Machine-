@@ -6,11 +6,15 @@ import { getSupabaseConfig } from './config';
 const PROTECTED_PREFIXES = ['/dashboard', '/wallet', '/book', '/admin'];
 const SESSION_COOKIE = process.env.SESSION_COOKIE_NAME || 'washflow_session';
 
-function getJwtSecretString(): string {
-  return (
-    process.env.JWT_SECRET ||
-    'washflow-dev-jwt-secret-key-not-for-production-use-only-64-chars-min'
-  );
+function getJwtSecretString(): string | null {
+  const secret = (process.env.JWT_SECRET || '').trim();
+  if (!secret || secret.startsWith('replace-with-')) {
+    if (process.env.NODE_ENV === 'production') {
+      return null;
+    }
+    return 'washflow-dev-jwt-secret-key-not-for-production-use-only-64-chars-min';
+  }
+  return secret;
 }
 
 function base64UrlToUint8Array(input: string): Uint8Array<ArrayBuffer> {
@@ -72,9 +76,12 @@ async function verifyLegacySessionCookie(
     const header = decodeJwtJson(headerB64);
     if (!header || header.alg !== 'HS256') return { valid: false, roles: [] };
 
+    const secret = getJwtSecretString();
+    if (!secret) return { valid: false, roles: [] };
+
     const key = await crypto.subtle.importKey(
       'raw',
-      new TextEncoder().encode(getJwtSecretString()),
+      new TextEncoder().encode(secret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['verify']
@@ -107,9 +114,13 @@ export async function updateSession(request: NextRequest) {
   });
 
   const config = getSupabaseConfig();
+  const hasSupabaseCookie = request.cookies
+    .getAll()
+    .some((cookie) => cookie.name.startsWith('sb-'));
   let supabaseClaims: Record<string, unknown> | null = null;
 
-  if (config) {
+  // Skip Supabase SSR client instantiation + getClaims() when no Supabase cookie is present.
+  if (config && hasSupabaseCookie) {
     const supabase = createServerClient(config.url, config.publishableKey, {
       cookies: {
         getAll() {

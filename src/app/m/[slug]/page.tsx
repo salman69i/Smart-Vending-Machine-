@@ -8,7 +8,7 @@ import { useApp } from '@/components/providers/app-provider';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { MachineStatusBadge } from '@/components/machines/status-badge';
-import { formatBdt, formatDhakaDateTime } from '@/lib/shared';
+import { formatBdt, formatDhakaDateTime, getBookingStartWindowState } from '@/lib/shared';
 
 interface QrMachineResponse {
   machine: {
@@ -59,6 +59,14 @@ export default function MachineQrPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  const hasReadyBooking = Boolean(data?.myReadyBooking && !data.myReadyBooking.washingSession);
+  useEffect(() => {
+    if (!hasReadyBooking) return;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [hasReadyBooking]);
 
   const loadQrMachine = useCallback(async () => {
     try {
@@ -216,32 +224,62 @@ export default function MachineQrPage() {
                 </Button>
               </div>
             ) : data.myReadyBooking ? (
-              <div className="rounded-xl bg-sky-50 border border-sky-200 p-4 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                  <div className="font-semibold text-sky-900 flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 shrink-0" />
-                    Confirmed Booking Ready: {data.myReadyBooking.bookingNumber}
+              (() => {
+                const startWindow = getBookingStartWindowState(
+                  data.myReadyBooking.slotStart,
+                  data.myReadyBooking.slotEnd,
+                  nowMs
+                );
+                return (
+                  <div className="rounded-xl bg-sky-50 border border-sky-200 p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <div className="font-semibold text-sky-900 flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 shrink-0" />
+                        Confirmed Booking Ready: {data.myReadyBooking.bookingNumber}
+                      </div>
+                      <span className="text-xs font-medium text-sky-800">
+                        {data.myReadyBooking.cycle.name}
+                      </span>
+                    </div>
+                    <div className="text-xs text-sky-800">
+                      Window: {formatDhakaDateTime(data.myReadyBooking.slotStart, locale)} –{' '}
+                      {formatDhakaDateTime(data.myReadyBooking.slotEnd, locale)} ({startWindow.label})
+                    </div>
+                    {startWindow.phase === 'ACTIVE' &&
+                      startWindow.secondsRemaining <
+                        data.myReadyBooking.cycle.durationMinutes * 60 && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                          Starting late: wash timer will stop at slot end (
+                          {Math.floor(startWindow.secondsRemaining / 60)}m{' '}
+                          {String(startWindow.secondsRemaining % 60).padStart(2, '0')}s left) so the
+                          next booking is not overlapped.
+                        </div>
+                      )}
+                    {data.myReadyBooking.washingSession ? (
+                      <Button variant="secondary" className="w-full sm:w-auto" asChild>
+                        <Link href="/dashboard">
+                          View Live Session ({data.myReadyBooking.washingSession.status}) →
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Button
+                        className="w-full sm:w-auto"
+                        disabled={!isOnline || busy || !startWindow.canStart}
+                        onClick={handleStart}
+                      >
+                        <Play className="w-4 h-4" />
+                        {busy
+                          ? 'Authorizing...'
+                          : startWindow.phase === 'BEFORE'
+                            ? startWindow.label
+                            : startWindow.phase === 'EXPIRED'
+                              ? 'Slot Expired'
+                              : dict.machines.startMachine}
+                      </Button>
+                    )}
                   </div>
-                  <span className="text-xs font-medium text-sky-800">
-                    {data.myReadyBooking.cycle.name}
-                  </span>
-                </div>
-                <div className="text-xs text-sky-800">
-                  Window: {formatDhakaDateTime(data.myReadyBooking.slotStart, locale)}
-                </div>
-                {data.myReadyBooking.washingSession ? (
-                  <Button variant="secondary" className="w-full sm:w-auto" asChild>
-                    <Link href="/dashboard">
-                      View Live Session ({data.myReadyBooking.washingSession.status}) →
-                    </Link>
-                  </Button>
-                ) : (
-                  <Button className="w-full sm:w-auto" disabled={!isOnline || busy} onClick={handleStart}>
-                    <Play className="w-4 h-4" />
-                    {busy ? 'Authorizing...' : dict.machines.startMachine}
-                  </Button>
-                )}
-              </div>
+                );
+              })()
             ) : (
               <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5">
                 <Button className="w-full sm:w-auto" disabled={!canBook} asChild={canBook}>

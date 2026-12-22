@@ -3,12 +3,12 @@ import { prisma } from '@/db';
 import { sandboxPaymentActionSchema } from '@/lib/validation';
 import { requireAuth } from '@/server/auth';
 import { fail, handleApiError, ok } from '@/server/http';
-import { failPayment, finalizeVerifiedPayment } from '@/server/payments';
+import { failPayment, finalizeVerifiedPayment, isSandboxEnabled } from '@/server/payments';
 import { emitRealtimeEvent } from '@/server/realtime';
 
 export async function POST(req: Request) {
   try {
-    if (process.env.PAYMENT_SANDBOX_ENABLED === 'false') {
+    if (!isSandboxEnabled()) {
       return fail('SANDBOX_DISABLED', 'Payment sandbox is disabled in this environment', 403);
     }
 

@@ -1,4 +1,5 @@
 import { PrismaClient, OutboxEvent } from '../db/index.js';
+import { dispatchNotificationById } from '../server/notifications.js';
 import { syncAllSheets, syncTabToGoogleSheets } from './sheets-sync.js';
 import type { SheetsTabName } from '../lib/shared.js';
 import type { RealtimeEmitter } from './iot-handlers.js';
@@ -110,11 +111,7 @@ async function dispatchOutboxEvent(
     case 'NOTIFICATION_DISPATCH': {
       const notificationId = String(payload.notificationId || '');
       if (notificationId) {
-        // Mock SMS/Email/Push provider dispatch: mark SENT
-        await prisma.notification.updateMany({
-          where: { id: notificationId, status: 'PENDING' },
-          data: { status: 'SENT', sentAt: new Date() },
-        });
+        await dispatchNotificationById(prisma, notificationId);
       }
       break;
     }

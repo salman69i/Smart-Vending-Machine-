@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import { prisma, CommandType } from '@/db';
-import { IOT_COMMAND_EXPIRY_SEC, MQTT_TOPICS } from '@/lib/shared';
+import {
+  calculateCappedSessionDurationSeconds,
+  IOT_COMMAND_EXPIRY_SEC,
+  MQTT_TOPICS,
+} from '@/lib/shared';
 import { getBranchBookingPolicy } from './bookings.js';
 
 export interface StartMachineInput {
@@ -41,15 +45,18 @@ export async function authorizeAndStartMachine(actorUserId: string, input: Start
       });
     }
 
-    // 4. Booking time window authorized (allow 10 min early grace until slotEnd)
-    const earlyGraceMs = 10 * 60 * 1000;
-    if (now.getTime() < booking.slotStart.getTime() - earlyGraceMs || now > booking.slotEnd) {
-      if (!input.isAdminOverride) {
-        throw Object.assign(new Error('Current time is outside authorized booking slot window'), {
-          status: 403,
-          code: 'OUTSIDE_BOOKING_WINDOW',
-        });
-      }
+    // 4. Booking time window authorized strictly within [slotStart, slotEnd]
+    if (now < booking.slotStart && !input.isAdminOverride) {
+      throw Object.assign(
+        new Error('Booking slot has not started yet. You can start only during your booked time window.'),
+        { status: 403, code: 'SLOT_NOT_STARTED_YET' }
+      );
+    }
+    if (now > booking.slotEnd && !input.isAdminOverride) {
+      throw Object.assign(
+        new Error('Booking time window has expired and can no longer be started.'),
+        { status: 403, code: 'SLOT_WINDOW_EXPIRED' }
+      );
     }
 
     // 5. Payment confirmed
@@ -113,8 +120,26 @@ export async function authorizeAndStartMachine(actorUserId: string, input: Start
     }
 
     // 10. Create backend WashingSession + DeviceCommand + OutboxEvent
+    // Strictly cap duration so the wash timer finishes AT OR BEFORE booking.slotEnd
+    // and never overlaps the next customer's slot.
     const policy = await getBranchBookingPolicy(booking.branchId, tx);
-    const durationSeconds = booking.cycle.durationMinutes * 60;
+    const fullCycleSeconds = booking.cycle.durationMinutes * 60;
+    const cappedTiming = input.isAdminOverride
+      ? {
+          durationSeconds: fullCycleSeconds,
+          expectedEndAt: new Date(now.getTime() + fullCycleSeconds * 1000),
+          capped: false,
+        }
+      : calculateCappedSessionDurationSeconds(fullCycleSeconds, booking.slotEnd, now.getTime());
+
+    if (cappedTiming.durationSeconds <= 0) {
+      throw Object.assign(
+        new Error('No remaining time left in this booking slot window.'),
+        { status: 403, code: 'SLOT_WINDOW_EXPIRED' }
+      );
+    }
+
+    const { durationSeconds, expectedEndAt, capped } = cappedTiming;
 
     const session = await tx.washingSession.create({
       data: {
@@ -123,6 +148,7 @@ export async function authorizeAndStartMachine(actorUserId: string, input: Start
         machineId: machine.id,
         status: 'STARTING',
         authorizedAt: now,
+        expectedEndAt,
         durationSeconds,
         isTimerBasedEstimate: true,
       },
@@ -199,7 +225,9 @@ export async function authorizeAndStartMachine(actorUserId: string, input: Start
         type: 'SESSION_STARTING',
         title: 'Machine Start Authorized',
         titleBn: 'মেশিন চালুর অনুমোদন দেওয়া হয়েছে',
-        body: `Start command queued for ${machine.name} (${booking.cycle.durationMinutes} min).`,
+        body: capped
+          ? `Start command queued for ${machine.name}. Timer capped to ${Math.floor(durationSeconds / 60)}m ${durationSeconds % 60}s so the wash ends at your slot boundary without overlapping the next booking.`
+          : `Start command queued for ${machine.name} (${booking.cycle.durationMinutes} min).`,
         metadata: { bookingId: booking.id, sessionId: session.id, commandId },
       },
     });

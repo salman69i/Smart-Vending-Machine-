@@ -51,20 +51,18 @@ export async function GET(req: Request) {
         take: 15,
       }),
       prisma.machine.findMany({
-        include: {
-          branch: true,
+        select: {
+          id: true,
+          machineCode: true,
+          name: true,
+          nameBn: true,
+          operationalState: true,
+          qrSlug: true,
           device: {
             select: {
-              deviceId: true,
               isOnline: true,
-              lastHeartbeatAt: true,
-              reportedState: true,
-              relayActive: true,
-              faultCode: true,
-              isSimulated: true,
             },
           },
-          cycleCompatibilities: { include: { cycle: true } },
         },
         orderBy: { machineCode: 'asc' },
       }),

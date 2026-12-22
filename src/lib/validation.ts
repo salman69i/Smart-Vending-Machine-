@@ -21,6 +21,7 @@ export const registerSchema = z.object({
     .regex(/\d/, 'Password must include at least one number'),
   location: z.string().trim().max(200).optional(),
   preferredLang: z.enum(['en', 'bn']).default('en'),
+  acceptTerms: z.boolean().optional(),
 });
 
 export const loginSchema = z.object({
@@ -87,7 +88,7 @@ export const joinWaitlistSchema = z.object({
 
 export const initiateTopupSchema = z.object({
   amountBdt: z.number().min(20, 'Minimum top-up is ৳20').max(50000, 'Maximum single top-up is ৳50,000'),
-  gateway: z.enum(['BKASH', 'NAGAD', 'SANDBOX']),
+  gateway: z.enum(['BKASH', 'NAGAD', 'SSLCOMMERZ', 'SANDBOX']),
 });
 
 export const sandboxPaymentActionSchema = z.object({
@@ -100,6 +101,7 @@ export const refundRequestSchema = z.object({
   paymentId: z.string().cuid().optional(),
   amountBdt: z.number().positive(),
   reason: z.string().trim().min(3).max(500),
+  refundMethod: z.enum(['WALLET', 'BKASH']).optional().default('WALLET'),
 });
 
 export const iotCommandSchema = z.object({

@@ -132,6 +132,86 @@ export function roundMoney(val: number): number {
   return Math.round((val + Number.EPSILON) * 100) / 100;
 }
 
+export type BookingStartWindowPhase = 'BEFORE' | 'ACTIVE' | 'EXPIRED';
+
+export interface BookingStartWindowState {
+  canStart: boolean;
+  phase: BookingStartWindowPhase;
+  label: string;
+  secondsUntilStart: number;
+  secondsRemaining: number;
+}
+
+function formatCompactDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+/**
+ * Strict start authorization window: ONLY usable when slotStart <= now <= slotEnd.
+ */
+export function getBookingStartWindowState(
+  slotStart: Date | string | number,
+  slotEnd: Date | string | number,
+  nowMs = Date.now()
+): BookingStartWindowState {
+  const startMs = slotStart instanceof Date ? slotStart.getTime() : new Date(slotStart).getTime();
+  const endMs = slotEnd instanceof Date ? slotEnd.getTime() : new Date(slotEnd).getTime();
+
+  if (nowMs < startMs) {
+    const secondsUntilStart = Math.ceil((startMs - nowMs) / 1000);
+    return {
+      canStart: false,
+      phase: 'BEFORE',
+      label: `Available in ${formatCompactDuration(secondsUntilStart)}`,
+      secondsUntilStart,
+      secondsRemaining: Math.ceil((endMs - startMs) / 1000),
+    };
+  }
+
+  if (nowMs > endMs) {
+    return {
+      canStart: false,
+      phase: 'EXPIRED',
+      label: 'Slot window expired',
+      secondsUntilStart: 0,
+      secondsRemaining: 0,
+    };
+  }
+
+  const secondsRemaining = Math.max(0, Math.ceil((endMs - nowMs) / 1000));
+  return {
+    canStart: true,
+    phase: 'ACTIVE',
+    label: `Window open (${formatCompactDuration(secondsRemaining)} left)`,
+    secondsUntilStart: 0,
+    secondsRemaining,
+  };
+}
+
+/**
+ * Clamps wash cycle duration so the session and ESP32 timer NEVER run past booking.slotEnd
+ * and overlap the next customer's booking slot.
+ */
+export function calculateCappedSessionDurationSeconds(
+  fullCycleSeconds: number,
+  slotEnd: Date | string | number,
+  nowMs = Date.now()
+): { durationSeconds: number; expectedEndAt: Date; capped: boolean } {
+  const endMs = slotEnd instanceof Date ? slotEnd.getTime() : new Date(slotEnd).getTime();
+  const remainingSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+  const safeFullSeconds = Math.max(0, Math.floor(fullCycleSeconds));
+  const durationSeconds = Math.min(safeFullSeconds, remainingSeconds);
+  const capped = durationSeconds < safeFullSeconds;
+  const expectedEndAt = new Date(Math.min(nowMs + durationSeconds * 1000, endMs));
+  return { durationSeconds, expectedEndAt, capped };
+}
+
 /**
  * Pure refund calculator based on cancellation policy and minutes before slot start.
  */

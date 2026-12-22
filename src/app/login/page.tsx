@@ -184,7 +184,9 @@ function LoginInner() {
             </Button>
           </form>
 
-          {mode === 'local' && (
+          {mode === 'local' &&
+            (process.env.NODE_ENV !== 'production' ||
+              process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN === 'true') && (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
               <div className="text-xs font-semibold text-slate-700">
                 Development Demo Accounts (Seeded Locally)

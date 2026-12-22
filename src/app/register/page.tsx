@@ -20,6 +20,7 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('');
   const [location, setLocation] = useState('Dhanmondi, Dhaka');
   const [password, setPassword] = useState('');
+  const [acceptTerms, setAcceptTerms] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -28,6 +29,10 @@ export default function RegisterPage() {
     e.preventDefault();
     setError('');
     setMessage('');
+    if (!acceptTerms) {
+      setError('Please agree to the Terms of Service and Privacy Policy to continue.');
+      return;
+    }
     setLoading(true);
     try {
       if (mode === 'supabase') {
@@ -65,7 +70,7 @@ export default function RegisterPage() {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName, phone, email, location, password }),
+        body: JSON.stringify({ fullName, phone, email, location, password, acceptTerms }),
       });
       const json = await res.json();
       if (!res.ok || !json.ok) {
@@ -184,6 +189,22 @@ export default function RegisterPage() {
                 required
               />
             </div>
+
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={acceptTerms}
+                onChange={(e) => setAcceptTerms(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300"
+                required
+              />
+              <span>
+                I agree to the{' '}
+                <Link href="/terms" className="text-sky-600 hover:underline">Terms of Service</Link>,{' '}
+                <Link href="/privacy" className="text-sky-600 hover:underline">Privacy Policy</Link>, and{' '}
+                <Link href="/refund-policy" className="text-sky-600 hover:underline">Refund Policy</Link>.
+              </span>
+            </label>
 
             {error && (
               <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700">

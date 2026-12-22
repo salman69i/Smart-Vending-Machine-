@@ -3,6 +3,7 @@ import { prisma } from '@/db';
 import { refundRequestSchema } from '@/lib/validation';
 import { PERMISSIONS } from '@/lib/shared';
 import { requirePermission } from '@/server/auth';
+import { bkashRefundPayment, isBkashConfigured } from '@/server/payments';
 import { creditWalletTx } from '@/server/wallet';
 import { handleApiError, ok } from '@/server/http';
 
@@ -71,6 +72,29 @@ export async function POST(req: Request) {
       );
     }
 
+    let gatewayRefundRef: string | null = null;
+    if (input.refundMethod === 'BKASH') {
+      if (!targetPayment || targetPayment.gateway !== 'BKASH' || targetPayment.isSandbox) {
+        throw Object.assign(
+          new Error('Direct bKash refund requires a live bKash paymentId'),
+          { status: 400, code: 'INVALID_REFUND_METHOD' }
+        );
+      }
+      if (!isBkashConfigured() || !targetPayment.gatewayPaymentId || !targetPayment.gatewayTrxId) {
+        throw Object.assign(
+          new Error('bKash refund credentials or payment transaction references are missing'),
+          { status: 503, code: 'GATEWAY_NOT_CONFIGURED' }
+        );
+      }
+      const bkashRes = await bkashRefundPayment({
+        paymentID: targetPayment.gatewayPaymentId,
+        trxID: targetPayment.gatewayTrxId,
+        amountBdt: input.amountBdt,
+        reason: input.reason,
+      });
+      gatewayRefundRef = bkashRes.refundTrxId;
+    }
+
     const result = await prisma.$transaction(async (tx) => {
       const priorRefunds = await tx.refund.aggregate({
         where: {
@@ -101,20 +125,23 @@ export async function POST(req: Request) {
           status: 'PROCESSED',
           approvedByUserId: session.sub,
           processedAt: new Date(),
+          gatewayRefundRef,
           isSandbox: targetPayment?.isSandbox ?? false,
         },
       });
 
-      await creditWalletTx(tx, {
-        userId,
-        amountBdt: input.amountBdt,
-        type: 'REFUND_CREDIT',
-        reference: refCode,
-        description: `Admin approved refund: ${input.reason}`,
-        refundId: refund.id,
-        bookingId: targetBooking?.id,
-        isSandbox: targetPayment?.isSandbox ?? false,
-      });
+      if (input.refundMethod !== 'BKASH') {
+        await creditWalletTx(tx, {
+          userId,
+          amountBdt: input.amountBdt,
+          type: 'REFUND_CREDIT',
+          reference: refCode,
+          description: `Admin approved refund: ${input.reason}`,
+          refundId: refund.id,
+          bookingId: targetBooking?.id,
+          isSandbox: targetPayment?.isSandbox ?? false,
+        });
+      }
 
       await tx.auditLog.create({
         data: {
@@ -122,7 +149,12 @@ export async function POST(req: Request) {
           action: 'ADMIN_PROCESS_REFUND',
           entityType: 'Refund',
           entityId: refund.id,
-          details: { amountBdt: input.amountBdt, reason: input.reason },
+          details: {
+            amountBdt: input.amountBdt,
+            reason: input.reason,
+            refundMethod: input.refundMethod,
+            gatewayRefundRef,
+          },
         },
       });
       return refund;

@@ -1,4 +1,4 @@
-# Administrator User Guide
+ # Administrator User Guide
 
 ## Accessing the Admin Portal
 1. Sign in at `/login` with a staff account (e.g. Demo Super Admin in development: `01700000000` / `AdminDemo!2026`).

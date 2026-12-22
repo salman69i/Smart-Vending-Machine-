@@ -12,10 +12,13 @@ import {
   handleAckMessage,
   handleEventMessage,
   handleHeartbeatMessage,
+  handleStatusMessage,
   handleTelemetryMessage,
   reconcileTimedOutCommands,
   type RealtimeEmitter,
 } from './iot-handlers.js';
+import { reconcilePendingPayments } from '../server/payments.js';
+import { pruneOldOperationalData, sweepNoShowBookings } from '../server/retention.js';
 import { processOutboxBatch } from './outbox-processor.js';
 import { SimulatedEsp32Device } from './esp32-simulator.js';
 
@@ -64,6 +67,8 @@ export async function startWorker(options?: {
   let redisConnection: Redis | null = null;
   let outboxTimer: NodeJS.Timeout | null = null;
   let watchdogTimer: NodeJS.Timeout | null = null;
+  let reconTimer: NodeJS.Timeout | null = null;
+  let retentionTimer: NodeJS.Timeout | null = null;
   const simDevices: SimulatedEsp32Device[] = [];
 
   // 1. Optionally start embedded MQTT broker for local dev without Mosquitto binary
@@ -129,6 +134,9 @@ export async function startWorker(options?: {
     try {
       const payload = JSON.parse(buf.toString('utf8'));
       switch (parsed.channel) {
+        case 'status':
+          await handleStatusMessage(prisma, parsed.branchCode, parsed.machineCode, payload, emitRealtime);
+          break;
         case 'heartbeat':
           await handleHeartbeatMessage(prisma, parsed.branchCode, parsed.machineCode, payload, emitRealtime);
           break;
@@ -176,17 +184,40 @@ export async function startWorker(options?: {
     }, 1500);
   }
 
-  // 4. Periodic IoT Watchdogs (offline detection, ACK reconciliation, hold expiry, cycle completion)
+  // 4. Periodic IoT Watchdogs (offline detection, ACK reconciliation, hold expiry, cycle completion, no-show)
   watchdogTimer = setInterval(async () => {
     try {
       await checkOfflineDevices(prisma, 30, emitRealtime);
       await reconcileTimedOutCommands(prisma, emitRealtime);
       await completeExpiredSessions(prisma, emitRealtime);
       await expireBookingHoldsAndWaitlist(prisma);
+      await sweepNoShowBookings(prisma, 10, emitRealtime);
     } catch (err) {
       console.error('[Worker] Watchdog tick error:', err);
     }
   }, 5000);
+
+  // 4b. Abandoned payment reconciliation (every 2 minutes)
+  reconTimer = setInterval(async () => {
+    try {
+      const res = await reconcilePendingPayments(prisma);
+      if (res.reconciled > 0 || res.expired > 0) {
+        console.log('[Worker] Payment reconciliation:', res);
+      }
+    } catch (err) {
+      console.error('[Worker] Payment reconciliation error:', err);
+    }
+  }, 120_000);
+
+  // 4c. Daily operational data retention pruning (keeps immutable financial ledgers intact)
+  retentionTimer = setInterval(async () => {
+    try {
+      const res = await pruneOldOperationalData(prisma);
+      console.log('[Worker] Daily retention pruning:', res);
+    } catch (err) {
+      console.error('[Worker] Retention pruning error:', err);
+    }
+  }, 24 * 60 * 60 * 1000);
 
   // 5. In embedded dev mode, optionally spawn simulated ESP32 devices for online demo machines
   if (process.env.ENABLE_SIMULATED_DEVICES === 'true') {
@@ -215,6 +246,8 @@ export async function startWorker(options?: {
       stopped = true;
       if (outboxTimer) clearInterval(outboxTimer);
       if (watchdogTimer) clearInterval(watchdogTimer);
+      if (reconTimer) clearInterval(reconTimer);
+      if (retentionTimer) clearInterval(retentionTimer);
       await Promise.all(simDevices.map((d) => d.disconnect().catch(() => {})));
       if (bullWorker) await bullWorker.close().catch(() => {});
       if (outboxQueue) await outboxQueue.close().catch(() => {});

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import type { PrismaTransactionClient, PaymentGateway, WalletTxType } from '@/db';
-import { roundMoney } from '@/lib/shared';
+import type { PrismaTransactionClient, PaymentGateway, WalletTxType } from '../db/index.js';
+import { roundMoney } from '../lib/shared.js';
 import { postDoubleEntryTx } from './ledger.js';
 
 export async function creditWalletTx(
@@ -63,7 +63,9 @@ export async function creditWalletTx(
         ? '1010'
         : params.gateway === 'NAGAD'
           ? '1020'
-          : '1000';
+          : params.gateway === 'SSLCOMMERZ'
+            ? '1030'
+            : '1000';
 
   if (params.type === 'TOP_UP') {
     await postDoubleEntryTx(tx, {
@@ -112,21 +114,21 @@ export async function creditWalletTx(
     });
   }
 
-  await tx.outboxEvent.create({
-    data: {
-      eventType: 'SHEETS_SYNC_USER',
-      aggregateType: 'User',
-      aggregateId: params.userId,
-      payload: { userId: params.userId },
-    },
-  });
-  await tx.outboxEvent.create({
-    data: {
-      eventType: 'SHEETS_SYNC_PAYMENT',
-      aggregateType: 'WalletTransaction',
-      aggregateId: walletTx.id,
-      payload: { walletTxId: walletTx.id },
-    },
+  await tx.outboxEvent.createMany({
+    data: [
+      {
+        eventType: 'SHEETS_SYNC_USER',
+        aggregateType: 'User',
+        aggregateId: params.userId,
+        payload: { userId: params.userId },
+      },
+      {
+        eventType: 'SHEETS_SYNC_PAYMENT',
+        aggregateType: 'WalletTransaction',
+        aggregateId: walletTx.id,
+        payload: { walletTxId: walletTx.id },
+      },
+    ],
   });
 
   return { wallet: updated, transaction: walletTx };
