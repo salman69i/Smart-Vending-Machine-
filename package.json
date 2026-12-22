@@ -41,12 +41,12 @@
     "@supabase/supabase-js": "2.121.0",
     "aedes": "^1.2.0",
     "bcryptjs": "^3.0.2",
-    "bullmq": "^5.43.0",
+    "bullmq": "6.9.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dotenv": "^16.4.7",
     "exceljs": "^4.4.0",
-    "googleapis": "^148.0.0",
+    "googleapis": "191.0.0",
     "ioredis": "^5.5.0",
     "jose": "^6.0.10",
     "lucide-react": "^0.483.0",
@@ -56,7 +56,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-hook-form": "^7.54.2",
-    "recharts": "^2.15.1",
+    "recharts": "3.11.3",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "tailwind-merge": "^3.0.2",
@@ -78,7 +78,14 @@
     "vitest": "^3.0.9"
   },
   "engines": {
-    "node": ">=20.0.0",
+    "node": "24.x",
     "npm": ">=10.0.0"
+  },
+  "allowScripts": {
+    "@prisma/client@6.19.3": true,
+    "@prisma/engines@6.19.3": true,
+    "esbuild@0.28.2": true,
+    "msgpackr-extract@3.0.7": true,
+    "prisma@6.19.3": true
   }
 }

@@ -88,19 +88,29 @@ const FAQS = [
 ];
 
 export default function HomePage() {
-  const { dict, locale, socket } = useApp();
+  const { dict, locale, socket, socketConnected } = useApp();
   const [machines, setMachines] = useState<PublicMachine[]>([]);
   const [cycles, setCycles] = useState<PublicCycle[]>([]);
   const [loading, setLoading] = useState(true);
+  const [feedError, setFeedError] = useState<string | null>(null);
 
   const loadMachines = async () => {
     try {
       const res = await fetch('/api/machines', { cache: 'no-store' });
-      const json = await res.json();
-      if (json.ok) {
-        setMachines(json.data.machines || []);
-        setCycles(json.data.cycles || []);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        setFeedError(
+          res.status >= 500
+            ? 'Live machine feed is temporarily unavailable (database disconnected).'
+            : json?.error?.message || 'Unable to load machine status.'
+        );
+        return;
       }
+      setFeedError(null);
+      setMachines(json.data.machines || []);
+      setCycles(json.data.cycles || []);
+    } catch {
+      setFeedError('Network error while connecting to live machine feed.');
     } finally {
       setLoading(false);
     }
@@ -109,6 +119,17 @@ export default function HomePage() {
   useEffect(() => {
     loadMachines();
   }, []);
+
+  useEffect(() => {
+    if (socketConnected) return;
+    // Serverless fallback: poll every 15s when Socket.IO is unavailable (e.g. on Vercel)
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadMachines();
+      }
+    }, 15_000);
+    return () => clearInterval(interval);
+  }, [socketConnected]);
 
   useEffect(() => {
     if (!socket) return;
@@ -183,12 +204,18 @@ export default function HomePage() {
           {/* Live Branch Snapshot Card */}
           <Card className="border-slate-200 shadow-md bg-white/95">
             <CardHeader className="border-b border-slate-100">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Cpu className="w-5 h-5 text-sky-600" />
                   Live Machine Feed • Dhanmondi
                 </CardTitle>
-                <Badge variant="success">Real-Time</Badge>
+                {feedError ? (
+                  <Badge variant="warning">Unavailable</Badge>
+                ) : socketConnected ? (
+                  <Badge variant="success">Real-Time</Badge>
+                ) : (
+                  <Badge variant="info">Auto-Refresh</Badge>
+                )}
               </div>
             </CardHeader>
             <CardContent className="pt-4 space-y-3">
@@ -197,6 +224,23 @@ export default function HomePage() {
                   {[1, 2, 3].map((i) => (
                     <div key={i} className="h-14 rounded-xl bg-slate-100 animate-pulse" />
                   ))}
+                </div>
+              ) : feedError ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-4 text-center space-y-3">
+                  <div className="flex items-center justify-center gap-2 text-amber-800 font-medium text-sm">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{feedError}</span>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={loadMachines}>
+                    Retry
+                  </Button>
+                </div>
+              ) : machines.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-sm text-slate-600 space-y-2">
+                  <p>No machines are registered for this branch yet.</p>
+                  <Button size="sm" variant="outline" onClick={loadMachines}>
+                    Refresh
+                  </Button>
                 </div>
               ) : (
                 machines.map((m) => (

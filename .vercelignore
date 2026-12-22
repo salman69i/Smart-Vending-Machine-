@@ -1,0 +1,10 @@
+# Never upload local secrets or embedded DB state to Vercel
+.env
+.env.local
+.env.*.local
+.local-pgdata
+.local-pgdata.corrupt-backup
+node_modules
+.next
+dist-server
+coverage

@@ -30,3 +30,7 @@ Thumbs.db
 .vscode/
 .idea/
 coverage/
+.vercel
+
+.vercel
+.env*
