@@ -14,7 +14,6 @@ export interface BranchPolicy {
   partialRefundCutoffMinutes: number;
   partialRefundPercent: number;
   noShowGraceMinutes: number;
-  maxActiveBookingsPerUser: number;
   waitlistOfferExpiryMinutes: number;
   ackTimeoutSeconds: number;
   offlineThresholdSeconds: number;
@@ -26,7 +25,6 @@ const DEFAULT_POLICY: BranchPolicy = {
   partialRefundCutoffMinutes: 15,
   partialRefundPercent: 50,
   noShowGraceMinutes: 10,
-  maxActiveBookingsPerUser: 3,
   waitlistOfferExpiryMinutes: 10,
   ackTimeoutSeconds: 20,
   offlineThresholdSeconds: 30,
@@ -182,16 +180,6 @@ export async function createBookingHold(
         status: 400,
         code: 'PAST_SLOT',
       });
-    }
-
-    const activeUserBookings = await tx.booking.count({
-      where: { userId, status: { in: ['CONFIRMED', 'ACTIVE', 'HELD'] } },
-    });
-    if (activeUserBookings >= policy.maxActiveBookingsPerUser) {
-      throw Object.assign(
-        new Error(`Maximum active bookings (${policy.maxActiveBookingsPerUser}) reached`),
-        { status: 409, code: 'MAX_BOOKINGS_EXCEEDED' }
-      );
     }
 
     // Acquire per-machine transaction advisory lock (works on both PostgreSQL 16 and PGlite)

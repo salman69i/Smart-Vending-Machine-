@@ -118,7 +118,6 @@ export async function seedDatabase(prisma: PrismaClient) {
         partialRefundCutoffMinutes: 15,
         partialRefundPercent: 50,
         noShowGraceMinutes: 10,
-        maxActiveBookingsPerUser: 3,
         waitlistOfferExpiryMinutes: 10,
         ackTimeoutSeconds: 20,
         offlineThresholdSeconds: 30,

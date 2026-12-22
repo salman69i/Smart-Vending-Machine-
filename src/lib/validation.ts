@@ -190,7 +190,6 @@ export const bookingPolicySchema = z.object({
   partialRefundCutoffMinutes: z.number().int().min(0).max(1440),
   partialRefundPercent: z.number().int().min(0).max(100),
   noShowGraceMinutes: z.number().int().min(1).max(60),
-  maxActiveBookingsPerUser: z.number().int().min(1).max(20),
   waitlistOfferExpiryMinutes: z.number().int().min(2).max(120),
   ackTimeoutSeconds: z.number().int().min(5).max(120),
   offlineThresholdSeconds: z.number().int().min(15).max(300),
