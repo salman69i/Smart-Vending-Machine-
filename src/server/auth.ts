@@ -43,43 +43,60 @@ export interface SessionClaims {
   permissions: string[];
 }
 
+const SESSION_CACHE_TTL_MS = 15_000;
+const verifiedSessionCache = new Map<string, { valid: boolean; expiresAt: number }>();
+
+export function invalidateSessionCache(sessionId: string) {
+  verifiedSessionCache.delete(sessionId);
+}
+
 export async function createAuthSession(
   userId: string,
-  meta?: { userAgent?: string | null; ipAddress?: string | null }
+  meta?: {
+    userAgent?: string | null;
+    ipAddress?: string | null;
+    roles?: string[];
+    permissions?: string[];
+  }
 ): Promise<{ jwt: string; expiresAt: Date }> {
-  const userRoles = await prisma.userRole.findMany({
-    where: { userId },
-    include: {
-      role: {
-        include: {
-          permissions: { include: { permission: true } },
+  let roles = meta?.roles;
+  let permissions = meta?.permissions;
+
+  if (!roles || !permissions) {
+    const userRoles = await prisma.userRole.findMany({
+      where: { userId },
+      include: {
+        role: {
+          include: {
+            permissions: { include: { permission: true } },
+          },
         },
       },
-    },
-  });
-
-  const roles = Array.from(new Set(userRoles.map((ur) => ur.role.name)));
-  const permissions = Array.from(
-    new Set(userRoles.flatMap((ur) => ur.role.permissions.map((rp) => rp.permission.code)))
-  );
+    });
+    roles = Array.from(new Set(userRoles.map((ur) => ur.role.name)));
+    permissions = Array.from(
+      new Set(userRoles.flatMap((ur) => ur.role.permissions.map((rp) => rp.permission.code)))
+    );
+  }
 
   const rawToken = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + SESSION_TTL_HOURS * 3600 * 1000);
 
-  const session = await prisma.userSession.create({
-    data: {
-      userId,
-      tokenHash: hashToken(rawToken),
-      userAgent: meta?.userAgent ?? null,
-      ipAddress: meta?.ipAddress ?? null,
-      expiresAt,
-    },
-  });
-
-  await prisma.user.update({
-    where: { id: userId },
-    data: { lastLoginAt: new Date(), lastActiveAt: new Date() },
-  });
+  const [session] = await Promise.all([
+    prisma.userSession.create({
+      data: {
+        userId,
+        tokenHash: hashToken(rawToken),
+        userAgent: meta?.userAgent ?? null,
+        ipAddress: meta?.ipAddress ?? null,
+        expiresAt,
+      },
+    }),
+    prisma.user.update({
+      where: { id: userId },
+      data: { lastLoginAt: new Date(), lastActiveAt: new Date() },
+    }),
+  ]);
 
   const jwt = await new SignJWT({
     sid: session.id,
@@ -92,6 +109,7 @@ export async function createAuthSession(
     .setExpirationTime(expiresAt)
     .sign(getJwtSecret());
 
+  verifiedSessionCache.set(session.id, { valid: true, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
   return { jwt, expiresAt };
 }
 
@@ -99,19 +117,44 @@ export async function verifySessionJwt(token: string): Promise<SessionClaims | n
   try {
     const { payload } = await jwtVerify(token, getJwtSecret());
     if (!payload.sub || !payload.sid) return null;
+    const sid = String(payload.sid);
+
+    const nowMs = Date.now();
+    const cached = verifiedSessionCache.get(sid);
+    if (cached && cached.expiresAt > nowMs) {
+      if (!cached.valid) return null;
+      return {
+        sub: String(payload.sub),
+        sid,
+        roles: Array.isArray(payload.roles) ? (payload.roles as string[]) : [],
+        permissions: Array.isArray(payload.permissions) ? (payload.permissions as string[]) : [],
+      };
+    }
+
     const session = await prisma.userSession.findUnique({
-      where: { id: String(payload.sid) },
-      include: { user: true },
+      where: { id: sid },
+      select: {
+        revokedAt: true,
+        expiresAt: true,
+        user: { select: { status: true } },
+      },
     });
-    if (!session || session.revokedAt || session.expiresAt < new Date()) {
-      return null;
+    const isValid = Boolean(
+      session &&
+        !session.revokedAt &&
+        session.expiresAt > new Date() &&
+        session.user.status !== 'DISABLED' &&
+        session.user.status !== 'SUSPENDED'
+    );
+    if (verifiedSessionCache.size > 5000) {
+      verifiedSessionCache.clear();
     }
-    if (session.user.status === 'DISABLED' || session.user.status === 'SUSPENDED') {
-      return null;
-    }
+    verifiedSessionCache.set(sid, { valid: isValid, expiresAt: nowMs + SESSION_CACHE_TTL_MS });
+    if (!isValid) return null;
+
     return {
       sub: String(payload.sub),
-      sid: String(payload.sid),
+      sid,
       roles: Array.isArray(payload.roles) ? (payload.roles as string[]) : [],
       permissions: Array.isArray(payload.permissions) ? (payload.permissions as string[]) : [],
     };
@@ -336,6 +379,7 @@ export async function requirePermission(
 }
 
 export async function revokeSessionById(sessionId: string) {
+  invalidateSessionCache(sessionId);
   await prisma.userSession.updateMany({
     where: { id: sessionId, revokedAt: null },
     data: { revokedAt: new Date() },

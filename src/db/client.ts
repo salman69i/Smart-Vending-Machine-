@@ -6,7 +6,12 @@ const globalForPrisma = globalThis as unknown as {
 
 function getOrCreateClient(): PrismaClient {
   if (!globalForPrisma.prisma) {
+    const datasourceUrl =
+      (process.env.DATABASE_URL_POOLED || '').trim() ||
+      (process.env.DATABASE_URL || '').trim() ||
+      undefined;
     globalForPrisma.prisma = new PrismaClient({
+      ...(datasourceUrl ? { datasources: { db: { url: datasourceUrl } } } : {}),
       transactionOptions: {
         maxWait: 10_000,
         timeout: 20_000,

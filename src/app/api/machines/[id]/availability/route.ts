@@ -1,6 +1,7 @@
+import { NextResponse } from 'next/server';
 import { formatDhakaDate } from '@/lib/shared';
 import { getMachineTimeSlots } from '@/server/bookings';
-import { handleApiError, ok } from '@/server/http';
+import { handleApiError } from '@/server/http';
 
 export async function GET(
   req: Request,
@@ -15,7 +16,14 @@ export async function GET(
       ? Math.min(240, Math.max(5, Math.round(rawDuration)))
       : 45;
     const data = await getMachineTimeSlots(id, date, durationMinutes);
-    return ok(data);
+    return NextResponse.json(
+      { ok: true, data },
+      {
+        headers: {
+          'Cache-Control': 'public, s-maxage=3, stale-while-revalidate=10',
+        },
+      }
+    );
   } catch (err) {
     return handleApiError(err);
   }

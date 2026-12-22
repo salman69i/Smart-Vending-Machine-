@@ -24,7 +24,15 @@ export async function POST(req: Request) {
     const user = await prisma.user.findUnique({
       where,
       include: {
-        roles: { include: { role: true } },
+        roles: {
+          include: {
+            role: {
+              include: {
+                permissions: { include: { permission: true } },
+              },
+            },
+          },
+        },
       },
     });
 
@@ -36,9 +44,16 @@ export async function POST(req: Request) {
       return fail('ACCOUNT_RESTRICTED', `Account is ${user.status.toLowerCase()}`, 403);
     }
 
+    const roles = Array.from(new Set(user.roles.map((r) => r.role.name)));
+    const permissions = Array.from(
+      new Set(user.roles.flatMap((r) => r.role.permissions.map((rp) => rp.permission.code)))
+    );
+
     const { jwt, expiresAt } = await createAuthSession(user.id, {
       userAgent: req.headers.get('user-agent'),
       ipAddress: ip,
+      roles,
+      permissions,
     });
 
     const cookieCfg = getCookieConfig(expiresAt);

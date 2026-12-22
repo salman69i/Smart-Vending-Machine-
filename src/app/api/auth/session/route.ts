@@ -33,16 +33,8 @@ export async function GET(req: Request) {
         fullName: true,
         phone: true,
         email: true,
-        status: true,
         phoneVerified: true,
-        emailVerified: true,
         preferredLang: true,
-        createdAt: true,
-        customerProfile: true,
-        staffProfile: true,
-        wallet: true,
-        loyaltyAccount: true,
-        roles: { include: { role: true } },
       },
     });
 
@@ -54,7 +46,7 @@ export async function GET(req: Request) {
       authenticated: true,
       user: {
         ...user,
-        roleNames: user.roles.map((r) => r.role.name),
+        roleNames: session.roles,
         permissions: session.permissions,
       },
     });

@@ -9,8 +9,6 @@ export async function GET(req: Request) {
 
     const [
       user,
-      wallet,
-      loyalty,
       activeBooking,
       nextReservation,
       recentBookings,
@@ -20,10 +18,20 @@ export async function GET(req: Request) {
     ] = await Promise.all([
       prisma.user.findUniqueOrThrow({
         where: { id: session.sub },
-        include: { customerProfile: true },
+        select: {
+          id: true,
+          fullName: true,
+          phone: true,
+          email: true,
+          phoneVerified: true,
+          preferredLang: true,
+          customerProfile: {
+            select: { customerCode: true, totalWashes: true, totalSpent: true },
+          },
+          wallet: { select: { balanceBdt: true, isFrozen: true } },
+          loyaltyAccount: { select: { points: true, lifetimePts: true, tier: true } },
+        },
       }),
-      prisma.wallet.findUnique({ where: { userId: session.sub } }),
-      prisma.loyaltyAccount.findUnique({ where: { userId: session.sub } }),
       prisma.booking.findFirst({
         where: { userId: session.sub, status: 'ACTIVE' },
         include: { machine: { include: { device: true } }, cycle: true, washingSession: true },
@@ -81,14 +89,14 @@ export async function GET(req: Request) {
         totalSpentBdt: Number(user.customerProfile?.totalSpent ?? 0),
       },
       wallet: {
-        balanceBdt: Number(wallet?.balanceBdt ?? 0),
-        isFrozen: wallet?.isFrozen ?? false,
+        balanceBdt: Number(user.wallet?.balanceBdt ?? 0),
+        isFrozen: user.wallet?.isFrozen ?? false,
       },
       loyalty: {
         enabled: true,
-        points: loyalty?.points ?? 0,
-        lifetimePts: loyalty?.lifetimePts ?? 0,
-        tier: loyalty?.tier ?? 'BRONZE',
+        points: user.loyaltyAccount?.points ?? 0,
+        lifetimePts: user.loyaltyAccount?.lifetimePts ?? 0,
+        tier: user.loyaltyAccount?.tier ?? 'BRONZE',
       },
       activeBooking,
       nextReservation,
