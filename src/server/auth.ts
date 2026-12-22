@@ -3,6 +3,8 @@ import bcrypt from 'bcryptjs';
 import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
 import { prisma } from '@/db';
+import { getSupabaseConfig } from '@/lib/supabase/config';
+import { createClient as createSupabaseServerClient } from '@/lib/supabase/server';
 import { normalizeBdPhone, ROLES, type PermissionCode, type RoleName } from '@/lib/shared';
 
 const SESSION_COOKIE = process.env.SESSION_COOKIE_NAME || 'washflow_session';
@@ -109,6 +111,148 @@ export async function verifySessionJwt(token: string): Promise<SessionClaims | n
   }
 }
 
+export interface SupabaseAuthIdentity {
+  sub: string;
+  email: string | null;
+  phone: string | null;
+  fullName: string | null;
+  emailVerified: boolean;
+}
+
+export async function getSupabaseIdentityFromServer(): Promise<SupabaseAuthIdentity | null> {
+  if (!getSupabaseConfig()) return null;
+  try {
+    const supabase = await createSupabaseServerClient();
+    // Always validate JWT signature via getClaims() on the server — never trust getSession().
+    const { data, error } = await supabase.auth.getClaims();
+    if (error || !data?.claims?.sub) return null;
+
+    const claims = data.claims as Record<string, unknown>;
+    const userMeta =
+      claims.user_metadata && typeof claims.user_metadata === 'object'
+        ? (claims.user_metadata as Record<string, unknown>)
+        : null;
+
+    const rawEmail = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : null;
+    const rawPhone = typeof claims.phone === 'string' ? claims.phone.trim() : null;
+    const rawName =
+      typeof userMeta?.full_name === 'string' && userMeta.full_name.trim()
+        ? userMeta.full_name.trim()
+        : null;
+
+    return {
+      sub: String(claims.sub),
+      email: rawEmail || null,
+      phone: rawPhone ? normalizeBdPhone(rawPhone) || rawPhone : null,
+      fullName: rawName,
+      emailVerified: Boolean(claims.email_verified ?? rawEmail),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncSupabaseUserToPrisma(
+  identity: SupabaseAuthIdentity
+): Promise<SessionClaims | null> {
+  let user = identity.email
+    ? await prisma.user.findUnique({ where: { email: identity.email } })
+    : null;
+
+  if (!user && identity.phone) {
+    user = await prisma.user.findUnique({ where: { phone: identity.phone } });
+  }
+
+  if (!user) {
+    const customerRole = await prisma.role.findUnique({ where: { name: ROLES.CUSTOMER } });
+    const defaultBranch = await prisma.branch.findFirst({ where: { isDefault: true } });
+    const fallbackPhone = `supa-${identity.sub.replace(/-/g, '').slice(0, 12)}`;
+    const customerCode = `CUST-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const displayName =
+      identity.fullName ||
+      (identity.email ? identity.email.split('@')[0] : 'WashFlow Customer');
+
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          fullName: displayName,
+          phone: identity.phone || fallbackPhone,
+          email: identity.email,
+          // Non-bcrypt sentinel so local password login can never match a Supabase-managed account.
+          passwordHash: `supabase-managed:${crypto.randomBytes(24).toString('hex')}`,
+          preferredLang: 'en',
+          status: 'ACTIVE',
+          phoneVerified: false,
+          emailVerified: identity.emailVerified,
+        },
+      });
+
+      await tx.customerProfile.create({
+        data: {
+          userId: created.id,
+          customerCode,
+          location: null,
+        },
+      });
+
+      await tx.wallet.create({
+        data: { userId: created.id, balanceBdt: 0 },
+      });
+
+      await tx.loyaltyAccount.create({
+        data: { userId: created.id, points: 0, lifetimePts: 0, tier: 'BRONZE' },
+      });
+
+      if (customerRole) {
+        await tx.userRole.create({
+          data: {
+            userId: created.id,
+            roleId: customerRole.id,
+            branchId: defaultBranch?.id ?? null,
+          },
+        });
+      }
+
+      return created;
+    });
+  } else {
+    if (user.status === 'DISABLED' || user.status === 'SUSPENDED') {
+      return null;
+    }
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        lastActiveAt: new Date(),
+        ...(identity.emailVerified && !user.emailVerified ? { emailVerified: true } : {}),
+      },
+    });
+  }
+
+  const userRoles = await prisma.userRole.findMany({
+    where: { userId: user.id },
+    include: {
+      role: {
+        include: {
+          permissions: { include: { permission: true } },
+        },
+      },
+    },
+  });
+
+  // Always derive roles/permissions from Prisma (never from user-editable Supabase user_metadata).
+  const roles = Array.from(new Set(userRoles.map((ur) => ur.role.name)));
+  const permissions = Array.from(
+    new Set(userRoles.flatMap((ur) => ur.role.permissions.map((rp) => rp.permission.code)))
+  );
+
+  return {
+    sub: user.id,
+    sid: `supabase:${identity.sub}`,
+    roles,
+    permissions,
+  };
+}
+
 export async function getSessionFromRequest(req?: Request): Promise<SessionClaims | null> {
   let token: string | undefined;
   if (req) {
@@ -131,8 +275,15 @@ export async function getSessionFromRequest(req?: Request): Promise<SessionClaim
     token = cookieStore.get(SESSION_COOKIE)?.value;
   }
 
-  if (!token) return null;
-  return verifySessionJwt(token);
+  if (token) {
+    const legacy = await verifySessionJwt(token);
+    if (legacy) return legacy;
+  }
+
+  // Coexistence fallback: resolve verified Supabase SSR session and sync to Prisma User.
+  const supabaseIdentity = await getSupabaseIdentityFromServer();
+  if (!supabaseIdentity) return null;
+  return syncSupabaseUserToPrisma(supabaseIdentity);
 }
 
 export async function requireAuth(req?: Request): Promise<SessionClaims> {

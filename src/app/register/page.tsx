@@ -4,26 +4,64 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/components/providers/app-provider';
+import { createClient as createSupabaseClient } from '@/lib/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 
+type RegisterMode = 'local' | 'supabase';
+
 export default function RegisterPage() {
   const { refreshUser } = useApp();
   const router = useRouter();
+  const [mode, setMode] = useState<RegisterMode>('local');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [location, setLocation] = useState('Dhanmondi, Dhaka');
   const [password, setPassword] = useState('');
+  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setMessage('');
     setLoading(true);
     try {
+      if (mode === 'supabase') {
+        const supabase = createSupabaseClient();
+        const emailRedirectTo =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/auth/callback?next=/dashboard`
+            : undefined;
+        const { data, error: signUpError } = await supabase.auth.signUp({
+          email: email.trim().toLowerCase(),
+          password,
+          options: {
+            emailRedirectTo,
+            data: {
+              full_name: fullName.trim(),
+            },
+          },
+        });
+        if (signUpError) {
+          setError(signUpError.message || 'Supabase sign up failed');
+          return;
+        }
+        if (data.session) {
+          await fetch('/api/auth/supabase-sync', { method: 'POST' });
+          await refreshUser();
+          router.push('/dashboard');
+          return;
+        }
+        setMessage(
+          'Check your email inbox to confirm your account. Once verified, you will be redirected to your dashboard.'
+        );
+        return;
+      }
+
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -49,10 +87,45 @@ export default function RegisterPage() {
         <CardHeader>
           <CardTitle className="text-xl">Create Customer Account</CardTitle>
           <CardDescription>
-            Register with your Bangladesh mobile number to book machines and manage your BDT wallet.
+            {mode === 'supabase'
+              ? 'Register with email and password using Supabase Auth.'
+              : 'Register with your Bangladesh mobile number to book machines and manage your BDT wallet.'}
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('local');
+                setError('');
+                setMessage('');
+              }}
+              className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                mode === 'local'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Phone / Local
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('supabase');
+                setError('');
+                setMessage('');
+              }}
+              className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                mode === 'supabase'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Supabase Email
+            </button>
+          </div>
+
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1">
               <label className="text-xs font-medium text-slate-700">Full Name</label>
@@ -63,32 +136,43 @@ export default function RegisterPage() {
                 required
               />
             </div>
+
+            {mode === 'local' && (
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">Bangladesh Phone Number</label>
+                <Input
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="017XXXXXXXX or +88017XXXXXXXX"
+                  required
+                />
+              </div>
+            )}
+
             <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-700">Bangladesh Phone Number</label>
-              <Input
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="017XXXXXXXX or +88017XXXXXXXX"
-                required
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-700">Email (Optional)</label>
+              <label className="text-xs font-medium text-slate-700">
+                {mode === 'supabase' ? 'Email Address' : 'Email (Optional)'}
+              </label>
               <Input
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="ayesha@example.com"
+                required={mode === 'supabase'}
               />
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-700">Area / Location</label>
-              <Input
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                placeholder="Dhanmondi, Dhaka"
-              />
-            </div>
+
+            {mode === 'local' && (
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">Area / Location</label>
+                <Input
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="Dhanmondi, Dhaka"
+                />
+              </div>
+            )}
+
             <div className="space-y-1">
               <label className="text-xs font-medium text-slate-700">
                 Password (8+ chars, letters & numbers)
@@ -100,13 +184,23 @@ export default function RegisterPage() {
                 required
               />
             </div>
+
             {error && (
               <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700">
                 {error}
               </div>
             )}
+            {message && (
+              <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-700">
+                {message}
+              </div>
+            )}
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? 'Creating Account...' : 'Register & Continue'}
+              {loading
+                ? 'Creating Account...'
+                : mode === 'supabase'
+                  ? 'Sign Up with Supabase'
+                  : 'Register & Continue'}
             </Button>
           </form>
           <p className="text-xs text-center text-slate-500 mt-4">
